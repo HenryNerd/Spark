@@ -600,11 +600,11 @@ test('field display presence tracks multiple screens and disconnects', async () 
     const stream = await fetch(`${server.url}/api/events?field=f1`, { signal: first.signal });
     assert.equal(stream.headers.get('content-type'), 'text/event-stream');
     assert.equal((await fetch(`${server.url}/api/events?field=missing`)).status, 404);
-    await fetch(`${server.url}/api/field-displays?field=f1`, { signal: second.signal });
+    const secondStream = await fetch(`${server.url}/api/field-displays?field=f1`, { signal: second.signal });
     assert.deepEqual(await presence(), ['f1']);
-    first.abort();
+    await stream.body.cancel();
     assert.deepEqual(await presence(), ['f1']);
-    second.abort();
+    await secondStream.body.cancel();
     for (let attempt = 0; attempt < 20 && (await presence()).length; attempt++) await new Promise(resolve => setTimeout(resolve, 20));
     assert.deepEqual(await presence(), []);
   } finally { first.abort(); second.abort(); if (server) await server.stop(); rmSync(dir, { recursive: true, force: true }); }

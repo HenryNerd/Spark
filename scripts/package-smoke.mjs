@@ -80,10 +80,13 @@ try {
   }
   await exec(process.execPath, [npm, 'install', '--global', '--prefix', prefix, '--cache', cache, '--offline', '--no-audit', '--no-fund', archive], { cwd: work });
   const files = await readdir(installed);
-  assert.deepEqual(files.sort(), [
+  const expectedFiles = [
     'README.md', 'auth.mjs', 'bin', 'companion-api.mjs', 'database.mjs', 'dist', 'event-files.mjs',
     'event-image-files.mjs', 'package.json', 'server.mjs', 'spark-control.mjs', 'spark.mjs', 'src'
-  ]);
+  ];
+  // npm includes the repository license automatically. Older archives may predate it.
+  if (!providedArchive || files.includes('LICENSE')) expectedFiles.unshift('LICENSE');
+  assert.deepEqual(files.sort(), expectedFiles);
   assert.match((await spark(['--help'])).stdout, /Usage: spark/);
   await assert.rejects(spark(['run', 'event']), /No saved events/);
   assert.equal(existsSync(data), false);
