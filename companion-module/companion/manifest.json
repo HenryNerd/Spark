@@ -1,0 +1,23 @@
+{
+  "$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+  "type": "connection",
+  "id": "spark-eventops",
+  "name": "Spark Event Operations",
+  "shortname": "Spark",
+  "description": "Control Spark robotics matches and audience displays.",
+  "version": "0.1.0",
+  "license": "UNLICENSED",
+  "repository": "",
+  "bugs": "",
+  "maintainers": [],
+  "legacyIds": [],
+  "runtime": {
+    "type": "node22",
+    "api": "nodejs-ipc",
+    "apiVersion": "2.0.4",
+    "entrypoint": "../src/main.js"
+  },
+  "manufacturer": "Spark",
+  "products": ["Event Operations"],
+  "keywords": ["robotics", "sports", "scorekeeping"]
+}

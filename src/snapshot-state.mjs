@@ -1,0 +1,47 @@
+import { audienceDisplayMode } from './audience-state.mjs';
+import { awardPresentation } from './award-state.mjs';
+import { isActiveField } from './event-state.mjs';
+import { activeScheduleBreak } from './schedule-state.mjs';
+
+const eventScheduleKeys = ['name', 'date', 'timeZone', 'matchLength'];
+const fieldKeys = ['id', 'name', 'color', 'status', 'mode', 'currentMatch', 'loadedBreakId', 'startAt', 'countdownUntil', 'runDuration', 'notReady'];
+const matchKeys = ['id', 'name', 'type', 'time', 'fieldId', 'teamA', 'teamB', 'status', 'countdownStartedAt', 'countdownDeadlineAt'];
+const breakKeys = ['id', 'title', 'meal', 'startTime', 'endTime', 'afterMatchId', 'status', 'startedAt', 'endedAt', 'endDeadlineAt'];
+const audienceScheduleKeys = ['mode', 'currentFieldId', 'activeFieldId', 'presenterField'];
+const audienceDisplayKeys = [...audienceScheduleKeys, 'scheduleView', 'awardsMode', 'backgroundImage', 'accentColor', 'sponsorStartedAt', 'sponsorSeconds'];
+const pick = (item, keys) => Object.fromEntries(keys.filter(key => item != null && Object.hasOwn(item, key)).map(key => [key, item[key]]));
+
+export function createSnapshot(snapshot, role, display, now = Date.now()) {
+  const { state } = snapshot;
+  if (!state || role === 'Scorekeeper' && display !== 'audience') return snapshot;
+  const announcer = role === 'Announcer' && !display;
+  const visible = {
+    schema: state.schema,
+    event: pick(state.event, announcer ? [...eventScheduleKeys, 'announcerOK'] : [...eventScheduleKeys, 'chroma', 'volume', 'seasonLogo', 'awardsLogo']),
+    fields: state.fields.map(field => pick(field, fieldKeys)),
+    matches: state.matches.map(match => pick(match, announcer ? [...matchKeys, 'announcerReady'] : matchKeys)),
+    teams: state.teams.map(team => pick(team, ['number', 'name'])),
+    breaks: (state.breaks || []).map(item => pick(item, breakKeys)),
+    audience: pick(state.audience, announcer ? audienceScheduleKeys : audienceDisplayKeys),
+    awards: []
+  };
+  if (announcer) return { ...snapshot, state: visible };
+
+  visible.sounds = Object.fromEntries(['start', 'warning', 'end', 'stop', 'error'].map(key => {
+    const sound = state.sounds[key];
+    return [key, sound && typeof sound === 'object' ? pick(sound, ['name', 'url']) : sound];
+  }));
+  visible.sponsors = (state.sponsors || []).map(sponsor => pick(sponsor, ['id', 'name', 'tagline', 'image']));
+  const mode = audienceDisplayMode(state, state.fields.find(isActiveField), activeScheduleBreak(state, now));
+  const presentation = awardPresentation(state.audience);
+  if (display !== 'field' && mode === 'awards' && ['title', 'recipient'].includes(presentation)) {
+    visible.audience.awardPresentation = presentation;
+    visible.audience.awardId = state.audience.awardId;
+    const selected = state.awards.find(award => award?.id === state.audience.awardId);
+    if (selected) visible.awards.push(pick(selected, presentation === 'recipient' ? ['id', 'name', 'person', 'team'] : ['id', 'name']));
+  } else {
+    visible.audience.awardPresentation = 'hidden';
+  }
+  const { clientId, ...publicMetadata } = snapshot;
+  return { ...publicMetadata, state: visible };
+}

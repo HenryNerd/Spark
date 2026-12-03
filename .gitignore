@@ -1,0 +1,27 @@
+# Dependencies and generated output
+node_modules/
+dist/
+coverage/
+*.tgz
+
+# Local event data, databases, and backups
+/data/
+.spark/
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*
+/sqlite-preview.png
+
+# Local configuration and logs
+.env
+.env.*
+*.env
+!.env.example
+*.log
+
+# OS files
+.DS_Store
+Thumbs.db

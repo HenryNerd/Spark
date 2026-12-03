@@ -1,0 +1,57 @@
+.companion-settings > .panel-heading,
+.companion-settings-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.companion-settings-title h2 {
+  margin: 0;
+}
+
+.companion-status {
+  border-radius: 999px;
+  background: #f2f5f2;
+  color: #52615a;
+  padding: .1875rem .5rem;
+  font-size: .75rem;
+  font-weight: 600;
+}
+
+.companion-status-enabled {
+  background: #e8f7ef;
+  color: #166c51;
+}
+
+.companion-settings form + .companion-setting-row {
+  margin-top: 1rem;
+}
+
+.companion-setting-row {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: .5rem .75rem;
+}
+
+.companion-setting-row > .form-label {
+  flex: 1 1 10rem;
+  margin: 0;
+}
+
+.companion-setting-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
+
+.companion-settings form small {
+  display: block;
+  margin-top: .375rem;
+  color: #65726a;
+}
+
+.companion-setting-message {
+  margin: .75rem 0 0;
+}

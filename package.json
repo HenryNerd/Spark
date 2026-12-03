@@ -1,0 +1,43 @@
+{
+  "name": "spark-event-ops",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "spark": "bin/spark.mjs"
+  },
+  "files": [
+    "bin/spark.mjs",
+    "spark.mjs",
+    "spark-control.mjs",
+    "server.mjs",
+    "database.mjs",
+    "event-files.mjs",
+    "event-image-files.mjs",
+    "auth.mjs",
+    "companion-api.mjs",
+    "dist/",
+    "src/*-state.mjs"
+  ],
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "prepack": "npm run build",
+    "start": "node server.mjs",
+    "event": "node spark.mjs start",
+    "new": "node spark.mjs new",
+    "test": "node --test",
+    "test:package": "node scripts/package-smoke.mjs",
+    "spark": "node spark.mjs",
+    "status": "node spark.mjs status"
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "latest",
+    "vite": "latest",
+    "react": "latest",
+    "react-dom": "latest"
+  }
+}
