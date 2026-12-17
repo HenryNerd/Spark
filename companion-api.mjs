@@ -86,6 +86,7 @@ export function createCompanionSettings({ db, environmentToken, auth }) {
       }
       try {
         const body = await readBody(req);
+        if (auth.user(req)?.role !== 'Scorekeeper') return reply(403, { error: 'Scorekeeper access required.' });
         if (Object.keys(body).length !== 1) throw new StateError('Send one Companion settings change at a time.');
         if (Object.hasOwn(body, 'urlOverride')) saveUrl.run(connectionUrl(body.urlOverride));
         else if (body.action === 'disable') saveToken.run(null);

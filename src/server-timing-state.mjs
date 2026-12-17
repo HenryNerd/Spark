@@ -35,8 +35,11 @@ export function serverTimedState(previous, state, now, { restore = false } = {})
       if (!(event.startCountdown > 0)) throw new RangeError('Set a start countdown before starting the field countdown.');
       return { ...field, runDuration, startAt: null, countdownUntil: now + event.startCountdown * 1000 };
     }
+    if (prior?.status === 'countdown' && prior.countdownUntil > now) {
+      throw new RangeError('Wait for the server to finish the start countdown.');
+    }
     const startAt = prior?.status === 'running' ? prior.startAt
-      : prior?.status === 'countdown' && prior.countdownUntil <= now ? prior.countdownUntil : now;
+      : prior?.status === 'countdown' ? prior.countdownUntil : now;
     return { ...field, runDuration, startAt, countdownUntil: null };
   });
   const matches = state.matches.map(item => {

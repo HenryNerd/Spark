@@ -38,6 +38,19 @@ test('stale browser snapshots cannot overwrite a committed event', () => {
   } finally { store.close(); }
 });
 
+test('invalid record collections are rejected before timer processing or persistence', () => {
+  const store = new EventDatabase(':memory:');
+  try {
+    const saved = store.write({ state: event(), clientId: 'desk', baseRevision: 0 });
+    for (const key of ['fields', 'teams', 'matches', 'awards', 'breaks']) {
+      const state = { ...saved.state, [key]: [null] };
+      assert.throws(() => store.write({ state, clientId: 'desk', baseRevision: saved.revision },
+        { stampClientTimers: true }), error => error.status === 400);
+    }
+    assert.deepEqual(store.read(), saved);
+  } finally { store.close(); }
+});
+
 test('invalid field transitions roll back without changing the event or its revision', () => {
   const store = new EventDatabase(':memory:');
   try {
@@ -56,6 +69,7 @@ test('changed-field match edits merge across revisions and conflict only on fiel
     const state = freshEvent();
     state.fields = [{ id: 'f1', name: 'Field 1', currentMatch: 'm1', status: 'loaded' }];
     state.matches = [{ id: 'm1', name: 'R1', type: 'Robot Round', status: 'loaded', fieldId: 'f1', time: '10:00 AM', teamA: '', teamB: '' }];
+    state.audience.currentFieldId = 'f1';
     const original = store.write({ state, clientId: 'desk-a', baseRevision: 0 });
     const draft = matchEditPatch(state.matches[0], { ...state.matches[0], name: 'Round 1' });
     assert.deepEqual(draft, { changes: { name: 'Round 1' }, originals: { name: 'R1' } });

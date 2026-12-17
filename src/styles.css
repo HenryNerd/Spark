@@ -113,3 +113,21 @@
 }
 
 .timing-drift-warning svg { flex-shrink: 0; }
+
+.award-setup-panel {
+  box-sizing: border-box;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(420px, 100%);
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  padding: 22px;
+  border: 0;
+  color: var(--ink);
+  box-shadow: 0 12px 40px #17231b38;
+}
+.award-setup-panel::backdrop { background: #17231b62; }
+.award-preset-option { display: flex; align-items: center; gap: 10px; padding: 14px 0; }
+.award-preset-option input { width: 18px; height: 18px; accent-color: #329d76; }
+.award-preset-option small { margin-left: auto; }

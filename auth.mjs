@@ -4,8 +4,8 @@ const roles = ['Scorekeeper', 'Announcer'];
 const loginWindowMs = 60_000;
 const failedLoginLimit = 5;
 const digest = value => createHash('sha256').update(value).digest('hex');
-const codeHash = code => `sha256:${digest(code.replaceAll('-', '').trim().toLowerCase())}`;
-const newCode = () => randomBytes(10).toString('hex').match(/.{4}/g).join('-');
+const normalizeCode = code => code.replaceAll('-', '').trim().normalize('NFC').toLowerCase().normalize('NFC');
+const codeHash = code => `sha256:${digest(normalizeCode(code))}`;
 const cookieToken = req => req.headers.cookie?.split(';').map(value => value.trim())
   .find(value => value.startsWith('spark_session='))?.slice('spark_session='.length);
 
@@ -35,7 +35,15 @@ export class VolunteerAuth {
     this.nextFailureCleanup = 0;
     db.exec(`CREATE TABLE IF NOT EXISTS volunteers (id TEXT PRIMARY KEY, name TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('Scorekeeper','Announcer')), code TEXT NOT NULL UNIQUE);
       CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id TEXT NOT NULL, expires INTEGER NOT NULL);
-      UPDATE volunteers SET code = 'revoked:' || id WHERE code NOT LIKE 'sha256:%' AND code NOT LIKE 'revoked:%';`);
+      CREATE TABLE IF NOT EXISTS retired_volunteer_codes (code TEXT PRIMARY KEY);`);
+    this.transaction(() => {
+      const legacy = db.prepare("SELECT id, code FROM volunteers WHERE code NOT LIKE 'sha256:%' AND code NOT LIKE 'revoked:%'").all();
+      const revoke = db.prepare("UPDATE volunteers SET code='revoked:' || id WHERE id=?");
+      for (const { id, code } of legacy) {
+        this.retireCode(codeHash(code));
+        revoke.run(id);
+      }
+    });
   }
 
   list() { return this.db.prepare('SELECT id, name, role FROM volunteers ORDER BY name').all().map(publicVolunteer); }
@@ -68,14 +76,31 @@ export class VolunteerAuth {
     }
   }
 
+  retireCode(hash) {
+    if (hash.startsWith('sha256:')) this.db.prepare('INSERT OR IGNORE INTO retired_volunteer_codes VALUES (?)').run(hash);
+  }
+
+  issueCode(name) {
+    const base = normalizeCode(name.replaceAll(' ', ''));
+    const used = this.db.prepare(`SELECT 1 FROM volunteers WHERE code=?
+      UNION ALL SELECT 1 FROM retired_volunteer_codes WHERE code=?`);
+    for (let number = 1; ; number++) {
+      const code = number === 1 ? base : `${base}${number}`;
+      const hash = codeHash(code);
+      if (!used.get(hash, hash)) return { code, hash };
+    }
+  }
+
   replaceCode(id, requiredRole) {
     return this.transaction(() => {
-      const existing = this.db.prepare('SELECT id, name, role FROM volunteers WHERE id=?').get(id);
+      const existing = this.db.prepare('SELECT id, name, role, code FROM volunteers WHERE id=?').get(id);
       if (!existing || requiredRole && existing.role !== requiredRole) return null;
-      const code = newCode();
-      this.db.prepare('UPDATE volunteers SET code=? WHERE id=?').run(codeHash(code), id);
+      const user = publicVolunteer(existing);
+      const { code, hash } = this.issueCode(user.name);
+      this.retireCode(existing.code);
+      this.db.prepare('UPDATE volunteers SET code=? WHERE id=?').run(hash, id);
       this.db.prepare('DELETE FROM sessions WHERE user_id=?').run(id);
-      return { ...publicVolunteer(existing), code };
+      return { ...user, code };
     });
   }
 
@@ -124,6 +149,7 @@ export class VolunteerAuth {
     }
     try {
       let raw = '';
+      req.setEncoding('utf8');
       for await (const chunk of req) {
         raw += chunk;
         if (raw.length > 10000) return reply(413, { error: 'Request too large.' });
@@ -147,6 +173,7 @@ export class VolunteerAuth {
         }
         if (req.method === 'DELETE') {
           this.transaction(() => {
+            this.retireCode(this.db.prepare('SELECT code FROM volunteers WHERE id=?').get(existing.id).code);
             this.db.prepare('DELETE FROM sessions WHERE user_id=?').run(existing.id);
             this.db.prepare('DELETE FROM volunteers WHERE id=?').run(existing.id);
           });
@@ -163,8 +190,9 @@ export class VolunteerAuth {
       if (!roles.includes(role)) throw new Error('Choose Scorekeeper or Announcer.');
       const created = this.transaction(() => {
         if (setup && this.list().length) return null;
-        const user = { id: randomBytes(16).toString('hex'), name, role, code: newCode() };
-        this.db.prepare('INSERT INTO volunteers VALUES (?,?,?,?)').run(user.id, name, role, codeHash(user.code));
+        const { code, hash } = this.issueCode(name);
+        const user = { id: randomBytes(16).toString('hex'), name, role, code };
+        this.db.prepare('INSERT INTO volunteers VALUES (?,?,?,?)').run(user.id, name, role, hash);
         return user;
       });
       if (!created) return reply(409, { error: 'The first Scorekeeper has already been created.' });

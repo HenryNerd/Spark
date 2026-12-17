@@ -86,7 +86,9 @@ try {
   ];
   // npm includes the repository license automatically. Older archives may predate it.
   if (!providedArchive || files.includes('LICENSE')) expectedFiles.unshift('LICENSE');
-  assert.deepEqual(files.sort(), expectedFiles);
+  const manifest = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'));
+  if (manifest.files.includes('SETUP.md')) expectedFiles.push('SETUP.md');
+  assert.deepEqual(files.sort(), expectedFiles.sort());
   assert.match((await spark(['--help'])).stdout, /Usage: spark/);
   await assert.rejects(spark(['run', 'event']), /No saved events/);
   assert.equal(existsSync(data), false);

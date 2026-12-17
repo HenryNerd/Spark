@@ -114,7 +114,7 @@ test('the active field can be stopped, then another field can start', () => {
 
 test('an expired match is completed, then unloaded from its field', () => {
   const eventState = event(); eventState.event.startCountdown = 0;
-  const running = startMatch(readyMatch(eventState, 'f1'), 'f1', 1000);
+  const running = startMatch(readyMatch(currentMatch(eventState, 'f1'), 'f1'), 'f1', 1000);
   const completed = completeExpiredMatches(running, 151000);
   assert.equal(completed.matches.find(match => match.id === 'm1').status, 'done');
   assert.equal(completed.fields[0].status, 'loaded');
@@ -126,6 +126,44 @@ test('an expired match is completed, then unloaded from its field', () => {
   assert.equal(unloaded.fields[0].status, 'empty');
   assert.equal(unloaded.fields[0].currentMatch, null);
   assert.equal(transitionError(completed, unloaded), null);
+  assert.equal(unloaded.audience.currentFieldId, null);
+  assert.deepEqual(matchReadyBlockers(unloaded, 'f2'), []);
+  const sponsors = { ...unloaded, audience: { ...unloaded.audience, mode: 'sponsors' } };
+  assert.deepEqual(loadMatch(sponsors, 'm3', 'f1').audience, sponsors.audience);
+});
+
+test('controller runs hold the completed match through later ticks until Clear', () => {
+  const staged = readyMatch(currentMatch(event(), 'f1'), 'f1');
+  const countdown = startMatch(staged, 'f1', 1000, { holdFinished: true });
+  const running = advanceCountdown(countdown, 6500);
+  const finished = completeExpiredMatches(running, 156000);
+  assert.equal(finished.matches[0].status, 'done');
+  assert.equal(finished.fields[0].currentMatch, 'm1');
+  assert.equal(completeExpiredMatches(finished, 157000), finished);
+  const cleared = discardMatch(finished, 'f1');
+  assert.equal(cleared.fields[0].currentMatch, null);
+  assert.equal(cleared.matches[0].status, 'done');
+  assert.equal(cleared.fields[0].holdFinished, undefined);
+  assert.equal(loadMatch(finished, 'm3', 'f1').fields[0].holdFinished, undefined);
+  assert.equal(abortMatch(countdown, 'f1').fields[0].holdFinished, undefined);
+});
+
+test('server rejects competing Ready writes during staging, countdown and running', () => {
+  const upNext = currentMatch(event(), 'f1');
+  const staged = readyMatch(upNext, 'f1');
+  const countdown = startMatch(staged, 'f1', 1000);
+  const other = readyMatch(currentMatch(event(), 'f2'), 'f2');
+  assert.match(transitionError(event(), staged), /Up Next/);
+  assert.match(transitionError(upNext, other), /Up Next/);
+  assert.match(transitionError(staged, other), /Only one match can be ready/);
+  for (const active of [countdown, advanceCountdown(countdown, 6000)]) {
+    const conflict = structuredClone(active);
+    conflict.fields[1].status = conflict.matches[1].status = 'ready';
+    assert.equal(readyMatch(active, 'f2'), active);
+    assert.match(transitionError(active, conflict), /Stop the active match/);
+    assert.match(transitionError(null, conflict), /Stop the active match/);
+    assert.match(transitionError(active, other), /Stop the active match/);
+  }
 });
 
 test('server guard rejects multiple active fields and starting an empty field', () => {
@@ -137,7 +175,7 @@ test('server guard rejects multiple active fields and starting an empty field', 
 
 for (const countdown of [0, 5]) {
   test(`aborting with countdown ${countdown} retains the match and allows Ready or Discard`, () => {
-    const initial = event(); initial.event.startCountdown = countdown;
+    const initial = currentMatch(event(), 'f1'); initial.event.startCountdown = countdown;
     const active = startMatch(readyMatch(initial, 'f1'), 'f1', 1000);
     const aborted = abortMatch(active, 'f1');
     assert.equal(transitionError(active, aborted), null);
@@ -184,7 +222,7 @@ test('Current chooses the audience match and limits Ready to that field', () => 
   const selected = currentMatch(nextUpMatch(event(), 'f2'), 'f1');
   assert.equal(selected.fields[0].status, 'current');
   assert.equal(audienceField(selected).id, 'f1');
-  assert.equal(selected.audience.mode, 'prematch');
+  assert.equal(selected.audience.mode, 'awards');
   assert.equal(readyMatch(selected, 'f2'), selected);
   const ready = readyMatch(selected, 'f1');
   assert.equal(ready.fields[0].status, 'ready');
@@ -551,15 +589,52 @@ test('start warnings combine missing displays and announcer readiness, exempting
   assert.deepEqual(matchStartWarnings(state, 'f1', ['f1']), []);
 });
 
-test('loading another field automatically puts the match On Deck when a match is Up Next', () => {
+test('loading a second match leaves visibility and the audience source under operator control', () => {
+  const empty = discardMatch(discardMatch(event(), 'f1'), 'f2');
+  const first = loadMatch(empty, 'm1', 'f1');
+  for (const prepared of [first, currentMatch(first, 'f1')]) {
+    const state = { ...prepared, audience: { ...prepared.audience, mode: 'sponsors' } };
+    const loaded = loadMatch(state, 'm2', 'f2');
+    assert.equal(matchVisibility(loaded, 'f2'), 'loaded');
+    assert.equal(loaded.matches.find(match => match.id === 'm2').status, 'loaded');
+    assert.equal(loaded.fields[0], state.fields[0]);
+    assert.deepEqual(loaded.audience, state.audience);
+    assert.equal(transitionError(state, loaded), null);
+    assert.equal(matchVisibility(nextUpMatch(loaded, 'f2'), 'f2'), 'next');
+  }
+});
+
+test('replacing the Up Next match keeps the audience scene and displayed field', () => {
+  const staged = readyMatch(currentMatch(event(), 'f1'), 'f1');
+  staged.matches[0].announcerReady = true;
+  for (const mode of ['live', 'prematch', 'schedule', 'sponsors', 'awards', 'blank', 'countdown']) {
+    const state = { ...staged, audience: { ...staged.audience, mode, scheduleView: mode === 'schedule',
+      awardPresentation: mode === 'awards' ? 'recipient' : 'hidden', sponsorStartedAt: 1000 } };
+    const loaded = loadMatch(state, 'm3', 'f1');
+    assert.deepEqual(loaded.audience, { ...state.audience, currentFieldId: null }, mode);
+    assert.equal(audienceField(loaded).id, 'f1');
+    assert.equal(loaded.fields[0].currentMatch, 'm3');
+    assert.equal(matchVisibility(loaded, 'f1'), 'loaded');
+    assert.equal(loaded.matches[0].status, 'scheduled');
+    assert.equal(loaded.matches[0].announcerReady, false);
+    assert.equal(transitionError(state, loaded), null);
+    assert.deepEqual(currentMatch(loaded, 'f1').audience, { ...loaded.audience, currentFieldId: 'f1' });
+  }
+});
+
+test('moving an approved Up Next match releases the old field and requires fresh approval', () => {
   const state = currentMatch(event(), 'f1');
-  const loaded = loadMatch(state, 'm3', 'f2');
-  assert.equal(loaded.fields[1].status, 'next');
-  assert.equal(loaded.matches.find(m => m.id === 'm3').status, 'next');
-  assert.equal(loaded.audience.currentFieldId, 'f1');
-  assert.equal(transitionError(state, loaded), null);
-  const plain = loadMatch(event(), 'm3', 'f2');
-  assert.equal(plain.fields[1].status, 'loaded');
+  state.event.announcerOK = true;
+  state.audience.mode = 'sponsors';
+  const approved = setAnnouncerReady(state, 'm1', true);
+  const moved = loadMatch(approved, 'm1', 'f2');
+  assert.equal(moved.fields[0].currentMatch, null);
+  assert.equal(moved.fields[1].currentMatch, 'm1');
+  assert.equal(moved.matches[0].announcerReady, false);
+  assert.equal(moved.audience.currentFieldId, null);
+  assert.equal(moved.audience.mode, 'sponsors');
+  assert.deepEqual(matchReadyBlockers(moved, 'f2'), []);
+  assert.equal(transitionError(approved, moved), null);
 });
 
 

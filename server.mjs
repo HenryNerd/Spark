@@ -71,7 +71,8 @@ const types = {
 };
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+  const url = URL.parse(req.url || '/', 'http://localhost');
+  if (!url) { res.writeHead(400); res.end('Invalid request URL'); return; }
   if (url.pathname === '/api/event-files/database' || url.pathname === '/api/event-files/config') {
     await handleEventFile(req, res, url.pathname.split('/').at(-1), database, broadcast, () => auth.user(req), normalizeLogos);
     return;
@@ -108,6 +109,7 @@ const server = createServer(async (req, res) => {
     if (!['Scorekeeper', 'Announcer'].includes(initialUser?.role)) { reply(403, { error: 'Sign in as an Announcer or Scorekeeper.' }); return; }
     try {
       let raw = '';
+      req.setEncoding('utf8');
       for await (const chunk of req) { raw += chunk; if (Buffer.byteLength(raw) > 4096) { reply(413, { error: 'Request too large.' }); return; } }
       const body = JSON.parse(raw);
       const user = auth.user(req);
@@ -196,7 +198,7 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname === '/api/sounds' && req.method === 'POST') {
     const mime = (req.headers['content-type'] || '').split(';')[0];
-    if (!audioTypes[mime]) { res.writeHead(415); res.end('Choose an MP3, WAV, OGG, M4A, AAC, FLAC, or WebM audio file.'); return; }
+    if (!Object.hasOwn(audioTypes, mime)) { res.writeHead(415); res.end('Choose an MP3, WAV, OGG, M4A, AAC, FLAC, or WebM audio file.'); return; }
     try {
       const chunks = []; let bytes = 0;
       for await (const chunk of req) {
@@ -205,6 +207,7 @@ const server = createServer(async (req, res) => {
         chunks.push(chunk);
       }
       if (!bytes) { res.writeHead(400); res.end('The audio file is empty.'); return; }
+      if (auth.user(req)?.role !== 'Scorekeeper') { res.writeHead(403); res.end('Sign in as a Scorekeeper to upload sounds.'); return; }
       await mkdir(soundDirectory, { recursive: true });
       const filename = `${randomUUID()}.${audioTypes[mime]}`;
       await writeFile(join(soundDirectory, filename), Buffer.concat(chunks));
@@ -263,7 +266,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (url.pathname === '/api/events' && req.method === 'POST') {
-    let raw = '';
+    const chunks = [];
     try {
       let bytes = 0;
       for await (const chunk of req) {
@@ -273,14 +276,14 @@ const server = createServer(async (req, res) => {
           res.end(JSON.stringify({ error: 'Event state is too large.' }));
           return;
         }
-        raw += chunk;
+        chunks.push(chunk);
       }
       const user = auth.user(req);
       if (user?.role !== 'Scorekeeper') {
         res.writeHead(403, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'Sign in as a Scorekeeper to make changes.' })); return;
       }
-      const body = JSON.parse(raw);
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
       if (!body || typeof body !== 'object') throw new StateError('Expected an event write request.');
       const updateState = body.editMatch === undefined ? current => {
         if (!validState(body.state)) return body.state;
@@ -306,7 +309,7 @@ const server = createServer(async (req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') {
     res.writeHead(404); res.end('Not found'); return;
   }
-  if (!existsSync(dist)) {
+  if (!existsSync(join(dist, 'index.html'))) {
     res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' });
     res.end('Build the app first with `npm run build`.');
     return;

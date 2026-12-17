@@ -1,5 +1,6 @@
 import { validateScheduleMatch } from './schedule-state.mjs';
 import { matchDuration } from './timing-state.mjs';
+import { rankedAwardError } from './award-state.mjs';
 import { rosterError } from './roster-state.mjs';
 
 export const freshEvent = () => ({
@@ -158,6 +159,8 @@ export function audienceField(state) {
 export function transitionError(previous, next) {
   const invalidRoster = rosterError(previous, next);
   if (invalidRoster) return invalidRoster;
+  const invalidAward = rankedAwardError(previous, next);
+  if (invalidAward) return invalidAward;
   if (next.fields.filter(field => field.status === 'current').length > 1
     || next.matches.filter(match => match.status === 'current').length > 1) return 'Only one match can be Up Next at a time.';
   if (next.fields.filter(field => field.status === 'next').length > 1
@@ -208,10 +211,20 @@ export function transitionError(previous, next) {
   }
   const newlyRunningBreak = runningBreaks.some(item => !previous?.breaks?.some(prior => prior.id === item.id && isRunningBreak(prior)));
   const newlyReady = staged.some(field => field.id !== previouslyStaged?.id || field.currentMatch !== previouslyStaged.currentMatch);
-  if (previous && newlyReady && active.length) return 'Stop the active match before readying another.';
+  if (staged.length && (active.length || (newlyReady && previous?.fields.some(isActiveField)))) {
+    return 'Stop the active match before readying another.';
+  }
   if (newlyReady || newActive.length) {
     const blocker = matchBreakBlocker(previous || next) || matchBreakBlocker(next);
     if (blocker) return blocker;
+  }
+  if (newlyReady && previous) {
+    const target = staged[0];
+    const prior = previous.fields.find(field => field.id === target.id);
+    if (prior?.currentMatch !== target.currentMatch || matchVisibility(previous, target.id) !== 'current'
+      || previous.audience.currentFieldId !== target.id || next.audience.currentFieldId !== target.id) {
+      return 'Select this match as Up Next first.';
+    }
   }
   if (newlyRunningBreak && (active.length || staged.length)) return 'Stop or un-ready the current match before starting a break.';
   if (previous) {
@@ -226,25 +239,33 @@ export function transitionError(previous, next) {
   return null;
 }
 
+function clearFinishHold(field) {
+  const { holdFinished, ...rest } = field;
+  return rest;
+}
+
 export function loadMatch(state, matchId, fieldId) {
   const field = state.fields.find(candidate => candidate.id === fieldId);
   const match = state.matches.find(candidate => candidate.id === matchId);
   if (!field || !match || match.type === 'Non Break Item' || isActiveField(field)
     || state.fields.some(candidate => candidate.currentMatch === matchId && isActiveField(candidate))) return state;
-  const loaded = {
+  const selectedField = state.fields.find(candidate => candidate.id === state.audience.currentFieldId);
+  const releasesSelection = selectedField && (selectedField.id === fieldId || selectedField.currentMatch === matchId);
+  const audience = releasesSelection
+    ? { ...state.audience, currentFieldId: null, activeFieldId: selectedField.id }
+    : state.audience;
+  return {
     ...state,
     fields: state.fields.map(candidate => candidate.id === fieldId
-      ? { ...candidate, currentMatch: matchId, loadedBreakId: null, status: 'loaded', notReady: false, startAt: null, countdownUntil: null, mode: 'matches' }
+      ? { ...clearFinishHold(candidate), currentMatch: matchId, loadedBreakId: null, status: 'loaded', notReady: false, startAt: null, countdownUntil: null, mode: 'matches' }
       : candidate.currentMatch === matchId
-        ? { ...candidate, currentMatch: null, status: 'empty', startAt: null, countdownUntil: null }
+        ? { ...clearFinishHold(candidate), currentMatch: null, status: 'empty', startAt: null, countdownUntil: null }
         : candidate),
-    audience: clearAudienceSelection(state, fieldId),
+    audience,
     matches: state.matches.filter(candidate => candidate.id !== field.currentMatch || candidate.type !== 'Test Match' || candidate.id === matchId).map(candidate => candidate.id === matchId
-      ? { ...candidate, status: 'loaded', fieldId }
+      ? { ...candidate, status: 'loaded', fieldId, announcerReady: false }
       : candidate.id === field.currentMatch && candidate.status !== 'done' ? { ...candidate, status: 'scheduled', announcerReady: false } : candidate)
   };
-  const upNextField = state.fields.find(candidate => candidate.id === state.audience.currentFieldId && candidate.id !== fieldId && candidate.currentMatch && candidate.currentMatch !== matchId);
-  return upNextField ? nextUpMatch(loaded, fieldId) : loaded;
 }
 
 export function abortMatch(state, fieldId) {
@@ -253,7 +274,7 @@ export function abortMatch(state, fieldId) {
   return {
     ...state,
     fields: state.fields.map(candidate => candidate.id === fieldId
-      ? { ...candidate, status: 'stopped', startAt: null, countdownUntil: null } : candidate),
+      ? { ...clearFinishHold(candidate), status: 'stopped', startAt: null, countdownUntil: null } : candidate),
     matches: state.matches.map(match => match.id === field.currentMatch ? { ...match, status: 'stopped' } : match),
     audience: { ...state.audience, mode: 'blank' }
   };
@@ -265,7 +286,7 @@ export function discardMatch(state, fieldId) {
   return {
     ...state,
     fields: state.fields.map(candidate => candidate.id === fieldId
-      ? { ...candidate, status: 'empty', notReady: false, currentMatch: null, startAt: null, countdownUntil: null } : candidate),
+      ? { ...clearFinishHold(candidate), status: 'empty', notReady: false, currentMatch: null, startAt: null, countdownUntil: null } : candidate),
     audience: clearAudienceSelection(state, fieldId),
     matches: state.matches.filter(match => match.id !== field.currentMatch || match.type !== 'Test Match').map(match => match.id === field.currentMatch && match.status !== 'done' ? { ...match, status: 'scheduled', announcerReady: false } : match)
   };
@@ -281,7 +302,7 @@ export function currentMatch(state, fieldId) {
       : candidate),
     matches: state.matches.map(candidate => candidate.id === match.id ? { ...candidate, announcerReady: false, status: candidate.status === 'stopped' ? 'stopped' : 'current' }
       : candidate),
-    audience: { ...state.audience, currentFieldId: fieldId, activeFieldId: fieldId, mode: 'prematch', awardPresentation: 'hidden' }
+    audience: { ...state.audience, currentFieldId: fieldId, activeFieldId: fieldId }
   };
 }
 
@@ -354,7 +375,7 @@ export function unreadyMatch(state, fieldId) {
   };
 }
 
-export function startMatch(state, fieldId, now = Date.now()) {
+export function startMatch(state, fieldId, now = Date.now(), { holdFinished = false } = {}) {
   const field = state.fields.find(candidate => candidate.id === fieldId);
   const match = state.matches.find(candidate => candidate.id === field?.currentMatch);
   if (match?.type === 'Non Break Item' || !field?.currentMatch || field.status !== 'ready' || match?.status !== 'ready' || state.fields.some(isActiveField) || matchBreakBlocker(state)) return state;
@@ -362,7 +383,8 @@ export function startMatch(state, fieldId, now = Date.now()) {
   return {
     ...state,
     fields: state.fields.map(candidate => candidate.id === fieldId ? {
-      ...candidate, mode: 'matches', status: countdown ? 'countdown' : 'running',
+      ...clearFinishHold(candidate), ...(holdFinished ? { holdFinished: true } : {}),
+      mode: 'matches', status: countdown ? 'countdown' : 'running',
       runDuration: matchDuration(null, state.event),
       startAt: countdown ? null : now,
       countdownUntil: countdown ? now + state.event.startCountdown * 1000 : null
@@ -390,7 +412,7 @@ export function completeExpiredMatches(state, now = Date.now()) {
     && now >= field.startAt + matchDuration(field, state.event) * 1000
     && state.matches.some(match => match.id === field.currentMatch));
   if (!expired.length) {
-    const completed = state.fields.filter(field => field.status === 'loaded'
+    const completed = state.fields.filter(field => field.status === 'loaded' && field.holdFinished !== true
       && state.matches.some(match => match.id === field.currentMatch && match.status === 'done'));
     if (!completed.length) return state;
     const completedIds = new Set(completed.map(field => field.currentMatch));
@@ -408,7 +430,8 @@ export function completeExpiredMatches(state, now = Date.now()) {
       ? { ...field, status: 'loaded', startAt: null, countdownUntil: null }
       : field),
     matches: state.matches.map(match => completedIds.has(match.id) ? { ...match, status: 'done' } : match),
-    audience: { ...state.audience, mode: 'blank' }
+    audience: { ...state.audience, mode: 'blank',
+      ...(expired.some(field => field.id === state.audience.currentFieldId) ? { currentFieldId: null } : {}) }
   };
 }
 

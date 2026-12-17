@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { newEvent, transitionError } from './event-state.mjs';
 import { snapshotPollIntervalMs, snapshotUpdate, streamIsHealthy } from './event-sync-state.mjs';
 import { startsTimer } from './timing-state.mjs';
+import { createId } from './browser-id.mjs';
 
-const uniqueId = () => crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-const clientId = uniqueId();
+const clientId = createId();
 const legacyKey = 'spark-event-state-v3';
 const writeTimeoutMs = 10000;
 const fetchTimeoutMs = 5000;
@@ -207,7 +207,7 @@ export function useEvent(freshEvent, readOnly = false, displayFieldId = null, di
   }, []);
 
   const enqueue = useCallback(entry => {
-    queue.current.push({ route: '/api/events', operationId: uniqueId(), ...entry });
+    queue.current.push({ route: '/api/events', operationId: createId(), ...entry });
     setNotice('');
     void flush();
   }, [flush]);

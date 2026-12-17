@@ -14,7 +14,7 @@ export function audienceDisplayMode(data, activeField, activeBreak) {
   const { mode, scheduleView, awardsMode } = data.audience;
   if (activeField) return 'live';
   if (scheduleView || mode === 'schedule') return 'schedule';
-  if (awardsMode) return mode;
+  if (awardsMode || (mode === 'sponsors' && data.sponsors?.length)) return mode;
   if (activeBreak) return 'break';
   return mode === 'break' ? 'blank' : mode;
 }
@@ -22,7 +22,7 @@ export function audienceDisplayMode(data, activeField, activeBreak) {
 export function audienceSourceBlocker(data, mode, displayMatch, activeField, activeBreak) {
   if (activeField && mode !== 'live') return `Audience follows ${activeField.name}`;
   if (mode === audienceDisplayMode(data, activeField, activeBreak) || mode === 'schedule') return;
-  if (!activeField && !data.audience.awardsMode && activeBreak && mode !== 'break') return 'A break is running';
+  if (!activeField && !data.audience.awardsMode && activeBreak && mode !== 'break' && mode !== 'sponsors') return 'A break is running';
   if (mode === 'break' && !activeBreak) return 'No break is running';
   if (['live', 'prematch'].includes(mode) && !displayMatch) return 'Select Up Next on a field to show a match';
   if (mode === 'countdown' && !audienceCountdownItem(data)) return 'Start a countdown for a schedule item first';

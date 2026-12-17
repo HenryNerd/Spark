@@ -19,7 +19,8 @@ export function saveTeam(state, { number, name }, originalNumber = null) {
       teamA: match.teamA === originalNumber ? number : match.teamA,
       teamB: match.teamB === originalNumber ? number : match.teamB,
     } : match),
-    awards: state.awards.map(award => award.team === originalNumber ? { ...award, team: number } : award),
+    awards: state.awards.map(award => award.team === originalNumber ? { ...award, team: number }
+      : award.secondTeam === originalNumber ? { ...award, secondTeam: number } : award),
   };
 }
 

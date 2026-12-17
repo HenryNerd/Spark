@@ -113,7 +113,13 @@ button svg { flex-shrink: 0; }
 .match-count-pill { width: 1.75rem; height: 1.75rem; font-size: .75rem; }
 .award-list-panel { overflow-x: auto; }
 .awards-table { min-width: 40rem; }
-.award-name-button { max-width: 12rem; font-size: .875rem; }
+.award-name-cell { display: flex; align-items: center; gap: .375rem; min-width: 10rem; }
+.award-order-controls { display: flex; flex: none; gap: .25rem; }
+.award-order-controls .button { width: 2rem; min-height: 2rem; padding: 0; }
+.award-order-controls .button:enabled { cursor: grab; touch-action: none; user-select: none; }
+.awards-table tr.award-dragging { position: relative; z-index: 1; background: #e9f7f1; box-shadow: 0 3px 12px #07372830; }
+.award-dragging .award-order-controls .button:enabled { cursor: grabbing; }
+.award-name-button { min-width: 0; max-width: 12rem; overflow-wrap: break-word; font-size: .875rem; }
 .award-stage { height: 9rem; padding: 1rem; }
 .stage-kicker { font-size: .75rem; top: .75rem; left: .75rem; }
 .stage-award-name { font-size: 1rem; }
@@ -363,12 +369,12 @@ button svg { flex-shrink: 0; }
   max-width: 82vw;
   max-height: 72vh;
   border: 0;
-  border-radius: 10px;
-  padding: clamp(12px, 1.5vw, 28px);
-  background: #fff;
+  border-radius: clamp(24px, 5vmin, 64px);
+  padding: clamp(20px, 3.5vmin, 48px);
+  background: var(--awards-logo-background, #fff);
   object-fit: contain;
 }
-.field-awards-bottom { background: #121c17; color: #fff; justify-content: flex-start; }
+.field-awards-bottom { background: var(--awards-accent, #121c17); color: var(--awards-ink, #fff); justify-content: flex-start; }
 
 .display-controls-rail { grid-column: 2; grid-row: 2 / 4; min-width: 0; display: flex; flex-direction: column; gap: 1.25rem; }
 .display-controls-rail .audience-panel { margin: 0; }
@@ -396,12 +402,25 @@ button svg { flex-shrink: 0; }
 .blind-mode-toggle input:checked + .blind-mode-track { background: #183b30; }
 .blind-mode-toggle input:checked + .blind-mode-track::before { transform: translateX(1rem); }
 .blind-mode-toggle input:focus-visible + .blind-mode-track { outline: 3px solid #8ee8ca; outline-offset: 3px; }
-.awards-blind-mode .awards-table td:nth-child(2) select,
-.awards-blind-mode .awards-table td:nth-child(3) input { filter: blur(6px); }
-.awards-blind-mode .awards-table td:nth-child(2):hover select,
-.awards-blind-mode .awards-table td:nth-child(2):focus-within select,
-.awards-blind-mode .awards-table td:nth-child(3):hover input,
-.awards-blind-mode .awards-table td:nth-child(3):focus-within input { filter: none; }
+.award-recipient-control { position: relative; }
+.award-recipient-mask {
+  display: none;
+  position: absolute;
+  inset: 0;
+  align-items: center;
+  overflow: hidden;
+  padding-inline: .5rem;
+  border: 1px solid #e0e7e1;
+  border-radius: 6px;
+  background: #f4f7f5;
+  color: #28372f;
+  font: .75rem var(--mono);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.award-recipient-mask > span { filter: blur(6px); }
+.awards-blind-mode td:not(:hover, :focus-within) .award-recipient-control > :is(select, input) { opacity: 0; }
+.awards-blind-mode td:not(:hover, :focus-within) .award-recipient-mask { display: flex; }
 
 /* Let the card's available width determine when controls need their own row. */
 .control-matches-column > .section-block { container-type: inline-size; container-name: field-layout; }

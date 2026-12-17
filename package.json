@@ -1,12 +1,13 @@
 {
   "name": "spark-event-ops",
-  "version": "1.1.0",
+  "version": "1.2.1",
   "private": true,
   "type": "module",
   "bin": {
     "spark": "bin/spark.mjs"
   },
   "files": [
+    "SETUP.md",
     "bin/spark.mjs",
     "spark.mjs",
     "spark-control.mjs",

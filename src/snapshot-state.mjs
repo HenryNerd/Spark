@@ -1,5 +1,5 @@
 import { audienceDisplayMode } from './audience-state.mjs';
-import { awardPresentation } from './award-state.mjs';
+import { awardPresentation, awardTitleRank } from './award-state.mjs';
 import { isActiveField } from './event-state.mjs';
 import { activeScheduleBreak } from './schedule-state.mjs';
 
@@ -34,11 +34,23 @@ export function createSnapshot(snapshot, role, display, now = Date.now()) {
   visible.sponsors = (state.sponsors || []).map(sponsor => pick(sponsor, ['id', 'name', 'tagline', 'image']));
   const mode = audienceDisplayMode(state, state.fields.find(isActiveField), activeScheduleBreak(state, now));
   const presentation = awardPresentation(state.audience);
-  if (display !== 'field' && mode === 'awards' && ['title', 'recipient'].includes(presentation)) {
+  if (display !== 'field' && mode === 'awards' && presentation !== 'hidden') {
     visible.audience.awardPresentation = presentation;
     visible.audience.awardId = state.audience.awardId;
     const selected = state.awards.find(award => award?.id === state.audience.awardId);
-    if (selected) visible.awards.push(pick(selected, presentation === 'recipient' ? ['id', 'name', 'person', 'team'] : ['id', 'name']));
+    if (selected) {
+      const keys = ['id', 'name'];
+      if (selected.secondTeam && selected.team && selected.secondTeam !== selected.team) {
+        if (presentation === 'second') keys.push('secondTeam');
+        if (presentation === 'first') keys.push('team');
+      } else if (!selected.secondTeam && presentation === 'recipient') {
+        keys.push('person', 'team');
+      }
+      const visibleAward = pick(selected, keys);
+      const rank = awardTitleRank(selected, state.audience);
+      if (rank && selected.secondTeam) visibleAward.titleRank = rank;
+      visible.awards.push(visibleAward);
+    }
   } else {
     visible.audience.awardPresentation = 'hidden';
   }

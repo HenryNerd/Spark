@@ -25,10 +25,13 @@ function databaseFileIdentity(path) {
 }
 
 export function validState(state) {
-  return state?.schema === 3 && state.event && typeof state.event.name === 'string'
-    && state.audience && validAudienceBackground(state.audience.backgroundImage) && validAudienceAccentColor(state.audience.accentColor)
-    && state.sounds && validSponsors(state.sponsors)
-    && ['fields', 'teams', 'matches', 'awards'].every(key => Array.isArray(state[key]));
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const records = items => Array.isArray(items) && items.every(record);
+  return state?.schema === 3 && record(state.event) && typeof state.event.name === 'string'
+    && record(state.audience) && validAudienceBackground(state.audience.backgroundImage) && validAudienceAccentColor(state.audience.accentColor)
+    && record(state.sounds) && validSponsors(state.sponsors)
+    && ['fields', 'teams', 'matches', 'awards'].every(key => records(state[key]))
+    && (state.breaks === undefined || records(state.breaks));
 }
 
 export class EventDatabase {

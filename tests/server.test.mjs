@@ -6,7 +6,7 @@ import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { abortMatch, freshEvent, loadMatch, readyMatch, setBreakStatus, startMatch } from '../src/event-state.mjs';
+import { abortMatch, currentMatch, freshEvent, loadMatch, readyMatch, setBreakStatus, startMatch } from '../src/event-state.mjs';
 import { saveTeam } from '../src/roster-state.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { EventDatabase } from '../database.mjs';
@@ -155,7 +155,11 @@ test('Scorekeepers can round-trip event files without replacing accounts or impo
     assert.ok((await get('/api/volunteers')).ok);
 
     const planned = { ...restored.state, matches: [{ id: 'm1', name: 'Practice', status: 'scheduled', type: 'Practice' }] };
-    const staged = await (await save(readyMatch(loadMatch(planned, 'm1', 'blue'), 'blue'), restored.revision)).json();
+    const loaded = loadMatch(planned, 'm1', 'blue');
+    const hidden = await (await save(loaded, restored.revision)).json();
+    assert.equal((await save(readyMatch(loaded, 'blue'), hidden.revision)).status, 409);
+    const selected = await (await save(currentMatch(loaded, 'blue'), hidden.revision)).json();
+    const staged = await (await save(readyMatch(selected.state, 'blue'), selected.revision)).json();
     const live = await (await save(startMatch(staged.state, 'blue'), staged.revision)).json();
     assert.equal(live.state.fields[0].status, 'running');
     assert.equal((await upload(dbRoute, databaseBytes, live.revision)).status, 409);
@@ -546,7 +550,9 @@ test('volunteer roles, unique codes, sessions, and public display reads', async 
     const added = await post('/api/volunteers', { name: 'Henry V', role: 'Announcer' }, server.cookie);
     assert.equal(added.status, 201);
     const { user: { code } } = await added.json();
-    assert.match(code, /^(?:[\da-f]{4}-){4}[\da-f]{4}$/);
+    assert.equal(code, 'henryv2');
+    const original = await signIn(server, 'henryv');
+    assert.equal((await original.json()).user.role, 'Scorekeeper');
     const login = await post('/api/auth/login', { code: ` ${code.toUpperCase()} ` });
     assert.equal(login.status, 200);
     const cookie = login.headers.get('set-cookie').split(';')[0];
@@ -619,6 +625,7 @@ test('legacy volunteer recovery preserves accounts and revokes codes and session
     const legacy = new EventDatabase(original);
     const legacyToken = 'legacy-test-session';
     const legacyAnnouncerToken = 'legacy-announcer-session';
+    const savedCode = 'abcd-1234-ef56-7890-a1b2';
     try {
       legacy.write({ state: freshEvent(), clientId: 'legacy-backup', baseRevision: 0 });
       legacy.db.exec(`
@@ -627,6 +634,8 @@ test('legacy volunteer recovery preserves accounts and revokes codes and session
         INSERT INTO volunteers VALUES ('keeper-id', 'Alex Quinn Morgan', 'Scorekeeper', 'alexm');
         INSERT INTO volunteers VALUES ('announcer-id', 'Sam L', 'Announcer', 'saml');
       `);
+      const savedHash = createHash('sha256').update(savedCode.replaceAll('-', '')).digest('hex');
+      legacy.db.prepare('INSERT INTO volunteers VALUES (?, ?, ?, ?)').run('existing-id', 'Riley S', 'Announcer', `sha256:${savedHash}`);
       legacy.db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(createHash('sha256').update(legacyToken).digest('hex'), 'keeper-id', Date.now() + 60_000);
       legacy.db.prepare('INSERT INTO sessions VALUES (?, ?, ?)').run(createHash('sha256').update(legacyAnnouncerToken).digest('hex'), 'announcer-id', Date.now() + 60_000);
     } finally { legacy.close(); }
@@ -634,8 +643,8 @@ test('legacy volunteer recovery preserves accounts and revokes codes and session
     const recovery = execFileSync(process.execPath, ['spark.mjs', 'recover', 'access'], {
       cwd: root, env: { ...process.env, SPARK_DB_PATH: path }, encoding: 'utf8'
     });
-    assert.match(recovery, /New login code for Alex M:/);
-    const newCode = /((?:[\da-f]{4}-){4}[\da-f]{4})/.exec(recovery)[1];
+    const newCode = /New login code for Alex M: (alexm2)\b/.exec(recovery)?.[1];
+    assert.ok(newCode);
     const restoredOriginal = new DatabaseSync(original, { readOnly: true });
     try { assert.equal(restoredOriginal.prepare("SELECT code FROM volunteers WHERE id = 'keeper-id'").get().code, 'alexm'); }
     finally { restoredOriginal.close(); }
@@ -643,6 +652,7 @@ test('legacy volunteer recovery preserves accounts and revokes codes and session
     server = await start(path, '', { setup: false });
     assert.equal((await signIn(server, 'alexm')).status, 401);
     assert.equal((await signIn(server, 'saml')).status, 401);
+    assert.equal((await signIn(server, savedCode)).status, 200);
     const oldSession = await fetch(server.url + '/api/auth', { headers: { cookie: `spark_session=${legacyToken}` } }).then(response => response.json());
     assert.deepEqual(oldSession, { user: null, setup: false });
     const legacyAnnouncer = await fetch(server.url + '/api/auth', { headers: { cookie: `spark_session=${legacyAnnouncerToken}` } }).then(response => response.json());
@@ -652,18 +662,27 @@ test('legacy volunteer recovery preserves accounts and revokes codes and session
     assert.deepEqual((await keeper.json()).user, { id: 'keeper-id', name: 'Alex M', role: 'Scorekeeper' });
     const cookie = keeper.headers.get('set-cookie').split(';')[0];
     const roster = await fetch(server.url + '/api/volunteers', { headers: { cookie } }).then(response => response.json());
-    assert.deepEqual(roster, [{ id: 'keeper-id', name: 'Alex M', role: 'Scorekeeper' }, { id: 'announcer-id', name: 'Sam L', role: 'Announcer' }]);
+    assert.deepEqual(roster, [
+      { id: 'keeper-id', name: 'Alex M', role: 'Scorekeeper' },
+      { id: 'existing-id', name: 'Riley S', role: 'Announcer' },
+      { id: 'announcer-id', name: 'Sam L', role: 'Announcer' }
+    ]);
     const replace = (id, cookie = '') => fetch(server.url + '/api/volunteers/replace-code', {
       method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ id })
     });
     assert.equal((await replace('announcer-id')).status, 403);
+    const updatedCode = (await (await replace('existing-id', cookie)).json()).user.code;
+    assert.equal(updatedCode, 'rileys');
+    assert.equal((await signIn(server, savedCode)).status, 401);
+    assert.equal((await signIn(server, updatedCode)).status, 200);
     const announcerCode = (await (await replace('announcer-id', cookie)).json()).user.code;
+    assert.equal(announcerCode, 'saml2');
     const announcerLogin = await signIn(server, announcerCode);
     assert.equal(announcerLogin.status, 200);
     const announcerCookie = announcerLogin.headers.get('set-cookie').split(';')[0];
     assert.equal((await replace('keeper-id', announcerCookie)).status, 403);
     const replacement = (await (await replace('announcer-id', cookie)).json()).user.code;
-    assert.notEqual(replacement, announcerCode);
+    assert.equal(replacement, 'saml3');
     assert.equal((await signIn(server, announcerCode)).status, 401);
     assert.deepEqual(await fetch(server.url + '/api/auth', { headers: { cookie: announcerCookie } }).then(response => response.json()), { user: null, setup: false });
     assert.equal((await signIn(server, replacement)).status, 200);
@@ -717,10 +736,12 @@ test('award disclosure and schedule access are scoped on snapshots and live stre
     const state = freshEvent();
     state.event.announcerOK = true;
     state.event.privateSettings = 'private-event-data';
+    state.teams = [{ number: '007', name: 'Sparks' }, { number: '008', name: 'Arcs' }];
     state.matches = [{ id: 'm1', name: 'A scheduled match', status: 'scheduled', announcerReady: true, score: 'private-result' }];
     state.awards = [
       { id: 'main', name: 'Inspire Award', team: '007', person: 'Winner kept private' },
-      { id: 'next', name: 'Hidden Award Title', person: 'Other private winner' }
+      { id: 'next', name: 'Hidden Award Title', person: 'Other private winner' },
+      { id: 'ranked', name: 'Robot Design', team: '007', secondTeam: '008' }
     ];
     state.audience = { ...state.audience, mode: 'awards', awardId: 'main', awardPresentation: 'hidden' };
     let snapshot = await (await writeSnapshot(server, await readSnapshot(server), state)).json();
@@ -744,17 +765,30 @@ test('award disclosure and schedule access are scoped on snapshots and live stre
     assert.equal(hidden.matches[0].score, undefined);
     assert.equal(hidden.matches[0].name, 'A scheduled match');
 
-    for (const [awardPresentation, awards] of [
-      ['title', [{ id: 'main', name: 'Inspire Award' }]],
-      ['recipient', [state.awards[0]]],
-      ['hidden', []]
+    for (const [awardId, awardPresentation, awards] of [
+      ['main', 'title', [{ id: 'main', name: 'Inspire Award' }]],
+      ['main', 'recipient', [state.awards[0]]],
+      ['ranked', 'title', [{ id: 'ranked', name: 'Robot Design', titleRank: 'second' }]],
+      ['ranked', 'second', [{ id: 'ranked', name: 'Robot Design', secondTeam: '008' }]],
+      ['ranked', 'first', [{ id: 'ranked', name: 'Robot Design', team: '007' }]],
+      ['ranked', 'hidden', []]
     ]) {
+      state.audience.awardId = awardId;
       state.audience.awardPresentation = awardPresentation;
       snapshot = await (await writeSnapshot(server, snapshot, state)).json();
-      assert.deepEqual((await readSnapshot(server)).state.awards, awards);
-      assert.deepEqual((await publicStream.next()).state.awards, awards);
+      const publicState = (await readSnapshot(server)).state;
+      assert.equal(publicState.audience.awardPresentation, awardPresentation);
+      assert.deepEqual(publicState.awards, awards);
+      assert.deepEqual((await publicStream.next()).state, publicState);
       assert.deepEqual((await announcerStream.next()).state.awards, []);
       assert.deepEqual((await keeperStream.next()).state.awards, state.awards);
+      if (awardId === 'ranked' && awardPresentation === 'title') {
+        for (const premature of ['first', 'recipient']) {
+          const response = await writeSnapshot(server, snapshot, { ...state, audience: { ...state.audience, awardPresentation: premature } });
+          assert.equal(response.status, 409);
+        }
+        assert.deepEqual((await readSnapshot(server)).state.awards, awards);
+      }
     }
 
     const promoted = await fetch(server.url + '/api/volunteers', {
@@ -995,7 +1029,8 @@ test('renumbering commits the roster and every assignment together and rejects d
       { id: 'first', name: 'Round 1', status: 'done', teamA: '007', teamB: '7' },
       { id: 'second', name: 'Round 2', status: 'scheduled', teamA: '7', teamB: '007' },
     ];
-    event.awards = [{ id: 'award', name: 'Robot Design', team: '007' }];
+    event.awards = [{ id: 'award', name: 'Robot Design', team: '007' },
+      { id: 'performance', name: 'Robot Performance', team: '7', secondTeam: '007' }];
     const seeded = await writeSnapshot(server, await readSnapshot(server), event);
     assert.equal(seeded.status, 200);
     const base = await seeded.json();
@@ -1015,5 +1050,6 @@ test('renumbering commits the roster and every assignment together and rejects d
       ['0007', '7', 'done'], ['7', '0007', 'scheduled'],
     ]);
     assert.equal(snapshot.state.awards[0].team, '0007');
+    assert.equal(snapshot.state.awards[1].secondTeam, '0007');
   } finally { if (server) await server.stop(); rmSync(dir, { recursive: true, force: true }); }
 });

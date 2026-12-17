@@ -111,6 +111,7 @@ test('Companion controls a temporary Spark event and reports its status', { time
     const current = await fetch(`${api}/fields/${field}`, { headers: { authorization: `Bearer ${token}` } });
     assert.equal((await current.json()).status, 'loaded', 'a stale button state cannot ready the replacement match');
     await waitFor(() => companion.values.field_field_1_match === 'Second Match');
+    await action('up-next');
     await action('ready', { acceptWarnings: true });
     assert.equal(companion.feedback.field_status.callback({ options: { field, status: 'ready' } }), true);
     await action('start', { acceptWarnings: true });

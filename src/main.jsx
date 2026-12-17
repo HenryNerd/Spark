@@ -1,21 +1,25 @@
 import React, { createContext, useContext, useCallback, useLayoutEffect, useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { createPortal } from 'react-dom';
 import './styles.css';
 import './responsive.css';
 import './audience.css';
 import './schedule.css';
 import './settings.css';
+import './match-controller.css';
 import { activeScheduleBreak, breakSecondsRemaining, nextItemAfterBreak, parseScheduleTime, formatScheduleTime, matchTimeOrder, generateSchedule, unplacedScheduleBreaks, scheduledSecondsRemaining, eventTimeZone, validEventDate, scheduleMatchTypes, validateScheduleMatch, importScheduleCsv, scheduleBreakTimer } from './schedule-state.mjs';
 import { parseCsv } from './csv-state.mjs';
 import { saveTeam } from './roster-state.mjs';
-import { awardPersonName, hasAwardRecipient, awardPresentation, presentAward } from './award-state.mjs';
+import { useAwardOrder } from './use-award-order.jsx';
+import { presetAwardNames, includesAwardName, addPresetAwards, awardPersonName, hasAwardRecipient, revealedAwardRecipient, awardPresentation, awardTitleRank, presentAward } from './award-state.mjs';
 import { audienceCountdownItem, audienceDisplayMode, audienceSourceBlocker, selectAudienceSource, validAudienceAccentColor } from './audience-state.mjs';
 import { deleteScheduleItems, scheduleDeletionBlocker, scheduleItemStatuses, scheduleItemStatus, setScheduleItemStatus } from './event-state.mjs';
 import { hideMatch, matchVisibility, matchVisibilityBlocker, onDeckScheduleItem, startScheduleItemCountdown, dismissScheduleItem, matchReadyBlockers, matchStartWarnings, canAnnouncerReady, setAnnouncerReady, isActiveField, audienceField, abortMatch, discardMatch, currentMatch, nextUpMatch, unreadyMatch, enterAwardsMode, onDeckBreak, completeBreak, matchStatuses, matchEditPatch, fieldAwardsBlocker, fieldRemovalBlocker, matchesAffectedByFieldRemoval, removeField, setFieldDisplayMode, matchBreakBlocker, loadBreak, breakStatuses, breakStartBlocker, setBreakStatus, loadMatch, readyMatch, startMatch } from './event-state.mjs';
 
-import { tones, enableAudio, playSound, fieldSoundEvents } from './sounds.mjs';
+import { tones, enableAudio, playSound } from './sounds.mjs';
 import { useEvent } from './use-event.jsx';
 import { useServerClock } from './use-server-clock.jsx';
+import { useMatchAudio } from './use-match-audio.jsx';
 import { matchDuration, matchSecondsRemaining, secondsRemaining, validMatchDuration } from './timing-state.mjs';
 import { SponsorsPage, SponsorSlideshow } from './sponsors.jsx';
 import { CompanionSettings } from './companion-settings.jsx';
@@ -24,6 +28,7 @@ import { AudienceThemeSettings } from './audience-background.jsx';
 import { eventLogoPath, eventLogoTypes, validAudienceBackground } from './image-state.mjs';
 import { uploadEventImage } from './event-image-upload.mjs';
 import { freshEvent } from './event-state.mjs';
+import { createId as id } from './browser-id.mjs';
 
 const fmt = seconds => seconds === null ? '--:--' : `${Math.floor(Math.max(0, seconds) / 60)}:${String(Math.max(0, seconds) % 60).padStart(2, '0')}`;
 const sortMatchesByTime = (matches) => matches.map((match, index) => ({ match, index })).sort((a, b) => matchTimeOrder(a.match) - matchTimeOrder(b.match) || a.index - b.index).map(({ match }) => match);
@@ -45,19 +50,20 @@ function updateAward(state, awardId, changes) {
   return {
     ...state,
     awards: state.awards.map(item => item.id === awardId ? award : item),
-    audience: state.audience.awardId === awardId && awardPresentation(state.audience) === 'recipient'
-      && (award.team !== current.team || awardPersonName(award) !== awardPersonName(current))
+    audience: state.audience.awardId === awardId && ['recipient', 'second', 'first'].includes(awardPresentation(state.audience))
+      && (award.team !== current.team || (award.secondTeam || '') !== (current.secondTeam || '') || awardPersonName(award) !== awardPersonName(current))
       ? { ...state.audience, awardPresentation: 'title' }
       : state.audience,
   };
 }
 const matchById = (data, id) => data.matches.find(m => m.id === id);
 const fieldById = (data, id) => data.fields.find(f => f.id === id);
-const id = () => crypto.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 function Icon({ name, size = 18 }) {
   if (name === 'handshake') return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="m11 17 2 2a2.12 2.12 0 0 0 3-3"/><path d="m14 14 2.5 2.5a2.12 2.12 0 0 0 3-3l-3.88-3.88a3 3 0 0 0-4.24 0l-.88.88a2.12 2.12 0 0 1-3-3l2.81-2.81a5.79 5.79 0 0 1 7.06-.87l.47.28a2 2 0 0 0 1.24.23L21 4"/><path d="m21 3 1 11h-2M3 3 2 14l6.5 6.5a2.12 2.12 0 0 0 3-3M3 4h8"/></svg>;
   if (name === 'microphone') return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3M8 22h8"/></svg>;
-  const paths = { 'notepad-plus': <><path d="M12 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7M7 1v4M15 1v4M7 9h8M7 13h4M18 15v6M15 18h6"/></>, sliders: <><path d="M4 7h3m4 0h9M4 17h9m4 0h3"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></>, bolt: <path d="m13 2-9 12h7l-1 8 10-12h-7l1-8Z"/>, spark: <><path d="m12 3 1.5 6.5L20 12l-6.5 1.5L12 20l-1.5-6.5L4 12l6.5-2.5L12 3Z"/><path d="m19 2 .7 2.3L22 5l-2.3.7L19 8l-.7-2.3L16 5l2.3-.7L19 2Z"/></>, dashboard: <><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="13" y="10" width="8" height="11" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/></>, schedule: <><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></>, teams: <><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>, award: <><circle cx="12" cy="8" r="6"/><path d="m8 13-1 9 5-3 5 3-1-9"/></>, settings: <><path d="m9 3-.5 2a8 8 0 0 0-1.5.9L5 5.3 3 8.7l1.5 1.4a8 8 0 0 0 0 1.8L3 13.3 5 16.7l2-.6a8 8 0 0 0 1.5.9L9 19h4l.5-2a8 8 0 0 0 1.5-.9l2 .6 2-3.4-1.5-1.4a8 8 0 0 0 0-1.8L19 8.7 17 5.3l-2 .6a8 8 0 0 0-1.5-.9L13 3Z" transform="translate(1 1)"/><circle cx="12" cy="12" r="3"/></>, monitor: <><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></>, plus: <path d="M12 5v14M5 12h14"/>, arrow: <><path d="M5 12h14M13 6l6 6-6 6"/></>, chevron: <path d="m9 18 6-6-6-6"/>, more: <><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>, close: <path d="m18 6-12 12M6 6l12 12"/>, clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>, play: <path d="m8 5 12 7-12 7z"/>, pause: <><path d="M8 5h3v14H8zM15 5h3v14h-3z"/></>, stop: <rect x="6" y="6" width="12" height="12" rx="1"/>, upload: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></>, check: <path d="m5 12 4 4L19 6"/>, alert: <><path d="m10.3 3.9-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3.1l-8-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/></> };
+  const paths = {
+    trophy: <path d="M7 3h10v6a5 5 0 0 1-10 0V3ZM7 5H3v2a5 5 0 0 0 5 5m9-7h4v2a5 5 0 0 1-5 5m-4 2v5m-4 2h8m-7 0 1-2h4l1 2"/>,
+    'notepad-plus': <><path d="M12 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v7M7 1v4M15 1v4M7 9h8M7 13h4M18 15v6M15 18h6"/></>, sliders: <><path d="M4 7h3m4 0h9M4 17h9m4 0h3"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></>, bolt: <path d="m13 2-9 12h7l-1 8 10-12h-7l1-8Z"/>, spark: <><path d="m12 3 1.5 6.5L20 12l-6.5 1.5L12 20l-1.5-6.5L4 12l6.5-2.5L12 3Z"/><path d="m19 2 .7 2.3L22 5l-2.3.7L19 8l-.7-2.3L16 5l2.3-.7L19 2Z"/></>, dashboard: <><rect x="3" y="3" width="8" height="8" rx="2"/><rect x="13" y="3" width="8" height="5" rx="2"/><rect x="13" y="10" width="8" height="11" rx="2"/><rect x="3" y="13" width="8" height="8" rx="2"/></>, schedule: <><rect x="3" y="4" width="18" height="17" rx="3"/><path d="M16 2v4M8 2v4M3 10h18"/></>, teams: <><path d="M16 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M10 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM20 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75"/></>, award: <><circle cx="12" cy="8" r="6"/><path d="m8 13-1 9 5-3 5 3-1-9"/></>, settings: <><path d="m9 3-.5 2a8 8 0 0 0-1.5.9L5 5.3 3 8.7l1.5 1.4a8 8 0 0 0 0 1.8L3 13.3 5 16.7l2-.6a8 8 0 0 0 1.5.9L9 19h4l.5-2a8 8 0 0 0 1.5-.9l2 .6 2-3.4-1.5-1.4a8 8 0 0 0 0-1.8L19 8.7 17 5.3l-2 .6a8 8 0 0 0-1.5-.9L13 3Z" transform="translate(1 1)"/><circle cx="12" cy="12" r="3"/></>, monitor: <><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4"/></>, plus: <path d="M12 5v14M5 12h14"/>, arrow: <><path d="M5 12h14M13 6l6 6-6 6"/></>, chevron: <path d="m9 18 6-6-6-6"/>, more: <><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>, close: <path d="m18 6-12 12M6 6l12 12"/>, clock: <><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></>, play: <path d="m8 5 12 7-12 7z"/>, pause: <><path d="M8 5h3v14H8zM15 5h3v14h-3z"/></>, stop: <rect x="6" y="6" width="12" height="12" rx="1"/>, upload: <><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/></>, check: <path d="m5 12 4 4L19 6"/>, alert: <><path d="m10.3 3.9-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.7-3.1l-8-14a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4m0 4h.01"/></> };
   return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[name] || paths.spark}</svg>;
 }
 
@@ -78,14 +84,21 @@ function AuthGate() {
     catch { setError('Cannot reach the server. Please retry.'); }
   }, []);
   useEffect(() => { void refresh(); const timer = setInterval(refresh, 15000); return () => clearInterval(timer); }, [refresh]);
+  const controller = new URLSearchParams(location.search).get('screen') === 'controller';
+  const loginPath = controller ? '/login?screen=controller' : '/login';
+  const destination = controller ? '/?screen=controller' : '/';
   const publicDisplay = ['audience', 'field'].includes(new URLSearchParams(location.search).get('screen'));
   useEffect(() => {
-    if (auth && !auth.user && !publicDisplay && location.pathname !== '/login') location.replace('/login');
-    if (auth?.user && !holdSetup && location.pathname === '/login') location.replace('/');
-  }, [auth, publicDisplay, holdSetup]);
+    if (auth && !auth.user && !publicDisplay && location.pathname !== '/login') location.replace(loginPath);
+    if (auth?.user && !holdSetup && location.pathname === '/login') location.replace(destination);
+  }, [auth, publicDisplay, holdSetup, loginPath, destination]);
   if (!auth) return <div className="database-loading"><h1>Spark</h1><p>{error || 'Connecting…'}</p>{error && <Button onClick={refresh}>Retry</Button>}</div>;
-  if ((!auth.user || holdSetup) && !publicDisplay) return <LoginPage setup={auth.setup || holdSetup} onSetupPending={setHoldSetup} onLogin={() => location.replace('/')} />;
-  const logout = async () => { const response = await fetch('/api/auth/logout', { method: 'POST' }); if (response.ok) location.assign('/login'); else window.alert('Could not sign out. Please retry.'); };
+  if ((!auth.user || holdSetup) && !publicDisplay) return <LoginPage setup={auth.setup || holdSetup} onSetupPending={setHoldSetup} onLogin={() => location.replace(destination)} />;
+  const logout = async () => {
+    const response = await fetch('/api/auth/logout', { method: 'POST' }).catch(() => null);
+    if (response?.ok) location.replace(loginPath);
+    else window.alert('Could not sign out. Please retry.');
+  };
   return <App key={auth.user ? `${auth.user.id}:${auth.user.role}` : 'display'} user={auth.user} logout={logout} refreshAuth={refresh} />;
 }
 
@@ -141,7 +154,7 @@ function LoginPage({ setup, onSetupPending, onLogin }) {
       {setup ? <VolunteerNameFields name={name} setName={setName} autoFocus /> :
         <label className="form-label">Login code
           <input autoFocus required type="password" autoComplete="current-password" autoCapitalize="none" spellCheck={false}
-            value={value} onChange={e => setValue(e.target.value)} maxLength={100} />
+            value={value} onChange={e => setValue(e.target.value)} maxLength={256} />
         </label>}
       {error && <p role="alert" className="auth-error">{error}</p>}
       <Button type="submit" tone="primary" disabled={busy}>{busy ? 'Please wait…' : setup ? 'Create Scorekeeper' : 'Sign in'}</Button>
@@ -305,8 +318,9 @@ function App({ user, logout, refreshAuth }) {
   useEffect(() => {
     if (data && setupOpen === null) setSetupOpen(setupStatus === 'pending');
   }, [data, setupOpen, setupStatus]);
-  const pageTitle = { control: 'Match control', announcer: 'Announcer', schedule: 'Schedule', teams: 'Teams', awards: 'Awards', volunteers: 'Volunteers', sponsors: 'Sponsors', setup: 'Settings' }[page] || 'Match control';
-  usePageTitle(screen === 'audience' || screen === 'field' ? null : showSetup ? 'Event setup' : pageTitle, data?.event?.name);
+  const controller = screen === 'controller' && !readOnly;
+  const pageTitle = controller ? 'Match Controller' : { control: 'Match control', announcer: 'Announcer', schedule: 'Schedule', teams: 'Teams', awards: 'Awards', volunteers: 'Volunteers', sponsors: 'Sponsors', setup: 'Settings' }[page] || 'Match control';
+  usePageTitle(screen === 'audience' || screen === 'field' ? null : showSetup && !controller ? 'Event setup' : pageTitle, data?.event?.name);
   const [modal, setModal] = useState(null);
   useEffect(() => {
     setModal(null);
@@ -318,7 +332,12 @@ function App({ user, logout, refreshAuth }) {
 
 
   if (screen === 'field') return <FieldSetup data={data} generation={generation} save={save} clock={clock} online={online} streamHealthy={streamHealthy} notice={notice} dismissNotice={dismissNotice} initialField={query.get('field')} canControl={!readOnly} onDisplayField={setDisplayFieldId} />;
-  if (screen === 'audience') return <AudienceScreen key={generation} data={data} now={now} online={online} />;
+  if (screen === 'audience') return <React.Fragment key={generation}>
+    <AudienceScreen data={data} now={now} online={online} />
+    {query.get('audio') === '1' && <AudienceAudio data={data} clock={clock} />}
+  </React.Fragment>;
+  if (controller) return <MatchController key={generation} user={user} logout={logout} data={data} save={save} now={now}
+    online={online} saving={saving} notice={notice} dismissNotice={dismissNotice} />;
   if (showSetup) return <EventSetup key={generation} data={data} saveConfirmed={saveConfirmed} online={online} saving={saving}
     notice={notice} onDone={() => { setSetupOpen(false); setPage('control'); }} />;
 
@@ -329,9 +348,9 @@ function App({ user, logout, refreshAuth }) {
   const running = data.fields.filter(f => f.status === 'running' || f.status === 'countdown').length;
   const ready = data.fields.filter(f => f.status === 'ready').length;
   const go = (key) => { setPage(key); setModal(null); };
-  const openDisplay = (type, fieldId) => {
-    const query = new URLSearchParams({ screen: type });
-    if (fieldId) query.set('field', fieldId);
+  const openDisplay = (type, params = {}) => {
+    const defaults = type === 'audience' ? { audio: '1' } : {};
+    const query = new URLSearchParams({ screen: type, ...defaults, ...params });
     window.open(`${location.origin}/?${query}`, '_blank', 'noopener');
   };
 
@@ -344,10 +363,10 @@ function App({ user, logout, refreshAuth }) {
       <div className="sidebar-bottom"><div className="connection-card" role="status"><span className={`connection-dot ${online ? 'on' : ''}`} /><div><b>{online ? 'Event server connected' : 'Server disconnected'}</b><small>{!online ? 'Reconnect to make changes' : !streamHealthy ? 'Polling event updates' : saving ? 'Saving…' : 'Synced to Event'}</small></div></div><div className="user-card" tabIndex="0"><div className="user-avatar">{user.name[0]}</div><span><b>{user.name}</b><small>{user.role}</small></span><button className="sign-out button button-muted" onClick={logout}>Sign out</button></div></div>
     </aside>
     <main className="main-area">
-      <header className="topbar"><div className="breadcrumb"><span>{data.event.name}</span><Icon name="chevron" size={14} /><b>{title}</b></div><div className="top-actions"><span className="date-pill"><span className="tiny-dot" /> Event day · {data.event.date}</span><button className="button button-muted" onClick={() => openDisplay('audience')}><Icon name="monitor" size={16} /> Audience display</button>{!readOnly && <button className="button button-primary top-save" onClick={() => save(data)}><Icon name="check" size={15} /> {saving ? 'Saving…' : 'Saved to database'}</button>}</div></header>
+      <header className="topbar"><div className="breadcrumb"><span>{data.event.name}</span><Icon name="chevron" size={14} /><b>{title}</b></div><div className="top-actions"><span className="date-pill"><span className="tiny-dot" /> Event day · {data.event.date}</span><button className="button button-muted" onClick={() => openDisplay('audience')}><Icon name="monitor" size={16} /> Audience display</button>{!readOnly && <span className="button button-primary top-save" role="status"><Icon name="check" size={15} /> {saving ? 'Saving…' : 'Saved to database'}</span>}</div></header>
       <ReadOnly.Provider value={readOnly}><fieldset className="event-controls" disabled={!online}><div className="content-wrap">{page === 'control' && <ControlPage data={data} save={save} now={now} driftMs={clock.driftMs} online={online} setModal={setModal} openDisplay={openDisplay} go={go} resumeSetup={resumeSetup} />}{page === 'announcer' && <AnnouncerPage key={generation} data={data} saveReadiness={saveReadiness} now={now} />}{page === 'schedule' && <SchedulePage data={data} save={save} now={now} setModal={setModal} />}{page === 'teams' && <TeamsPage data={data} save={save} setModal={setModal} />}{page === 'awards' && <AwardsPage data={data} save={save} setModal={setModal} />}{page === 'sponsors' && !readOnly && <SponsorsPage data={data} save={save} Button={Button} PageHeading={PageHeading} />}{page === 'setup' && <SetupPage key={generation} data={data} save={save} saveConfirmed={saveConfirmed} saveEventFile={saveEventFile} saving={saving} resumeSetup={resumeSetup} setModal={setModal} />}{page === 'volunteers' && !readOnly && <VolunteersPage currentUserId={user.id} refreshAuth={refreshAuth} />}</div></fieldset></ReadOnly.Provider>
     </main>
-    {modal && <Modal key={generation} type={modal} data={data} now={now} save={save} saveConfirmed={saveConfirmed} saveMatchEdit={saveMatchEdit} close={() => setModal(null)} setModal={setModal} openDisplay={openDisplay} />}
+    {modal === 'setup-awards' ? <AwardSetup key={generation} awards={data.awards} online={online} saveConfirmed={saveConfirmed} close={() => setModal(null)} /> : modal && <Modal key={generation} type={modal} data={data} now={now} save={save} saveConfirmed={saveConfirmed} saveMatchEdit={saveMatchEdit} close={() => setModal(null)} setModal={setModal} openDisplay={openDisplay} />}
   </div>;
 }
 
@@ -378,30 +397,45 @@ function confirmMatchStart(match, field, warnings, action = 'start', blocked = f
   });
 }
 
-async function requestMatchReady(data, save, fieldId) {
+async function connectedFieldDisplays(fallback = []) {
+  try {
+    const response = await fetch('/api/field-displays', { cache: 'no-store', signal: AbortSignal.timeout(2500) });
+    const displays = response.ok && await response.json();
+    return Array.isArray(displays) ? displays : fallback;
+  } catch { return fallback; }
+}
+
+async function requestMatchAction(data, save, fieldId, action, options) {
   const field = fieldById(data, fieldId);
   const match = matchById(data, field?.currentMatch);
   if (!field || !match) return;
-  const blockers = matchReadyBlockers(data, fieldId);
-  if (blockers.length) { await confirmMatchStart(match, field, blockers, 'ready', true); return; }
-  let displays = [];
-  try { const response = await fetch('/api/field-displays', { cache: 'no-store' }); if (response.ok) displays = await response.json(); } catch { /* An unavailable display check counts as disconnected. */ }
-  const warnings = matchStartWarnings(data, fieldId, displays);
-  if (match.type !== 'Test Match' && warnings.length && !await confirmMatchStart(match, field, warnings, 'ready')) return;
-  save(previous => previous.fields.find(item => item.id === fieldId)?.currentMatch === match.id ? readyMatch(previous, fieldId) : previous);
-}
-
-async function requestMatchStart(data, save, fieldId) {
-  const field = fieldById(data, fieldId);
-  const match = matchById(data, field?.currentMatch);
-  if (!field || !match || field.status !== 'ready' || match.status !== 'ready' || data.fields.some(isActiveField)) return;
-  const blocker = matchBreakBlocker(data);
-  if (blocker) { await confirmMatchStart(match, field, [blocker], 'start', true); return; }
-  let displays = [];
-  try { const response = await fetch('/api/field-displays', { cache: 'no-store' }); if (response.ok) displays = await response.json(); } catch { /* Treat an unavailable connection check as disconnected. */ }
-  const warnings = matchStartWarnings(data, fieldId, displays);
-  if (match.type !== 'Test Match' && warnings.length && !await confirmMatchStart(match, field, warnings)) return;
-  save(previous => previous.fields.find(field => field.id === fieldId)?.currentMatch === match.id ? startMatch(previous, fieldId) : previous);
+  const ready = action === 'ready';
+  if (!ready && (field.status !== 'ready' || match.status !== 'ready' || data.fields.some(isActiveField))) return;
+  const breakBlocker = matchBreakBlocker(data);
+  const blockers = ready ? matchReadyBlockers(data, fieldId) : breakBlocker ? [breakBlocker] : [];
+  if (blockers.length) { await confirmMatchStart(match, field, blockers, action, true); return; }
+  let displays = match.type === 'Test Match' ? [] : await connectedFieldDisplays();
+  const warnings = match.type === 'Test Match' ? [] : matchStartWarnings(data, fieldId, displays);
+  if (warnings.length) {
+    if (!await confirmMatchStart(match, field, warnings, action)) return;
+    displays = await connectedFieldDisplays();
+  }
+  let changed = [];
+  save(previous => {
+    const latestField = fieldById(previous, fieldId);
+    const latestMatch = matchById(previous, latestField?.currentMatch);
+    if (latestMatch?.id !== match.id || latestMatch.type !== match.type || latestField.status !== field.status ||
+        latestMatch.status !== match.status || previous.audience.currentFieldId !== data.audience.currentFieldId) {
+      changed = ['The staged match changed. Check the current field and try again.'];
+      return previous;
+    }
+    if (latestMatch.type !== 'Test Match') {
+      changed = matchStartWarnings(previous, fieldId, displays).filter(warning => !warnings.includes(warning));
+      if (changed.length) return previous;
+    }
+    return ready ? readyMatch(previous, fieldId) : startMatch(previous, fieldId, Date.now(), options);
+  });
+  if (changed.length) await confirmMatchStart(match, field, changed, action, true);
 }
 
 function FieldTimer({ field, match, data, now, small = false }) {
@@ -485,15 +519,260 @@ function AudienceSourceSwitcher({ data, save, displayMode, displayMatch, activeF
   </div>;
 }
 
-function ControlPage({ data, save, now, driftMs, online, setModal, openDisplay, go, resumeSetup }) {
-  const timingErrorLimit = data.event.timeErrorLimit ?? freshEvent().event.timeErrorLimit;
-  const [connectedDisplays, setConnectedDisplays] = useState([]);
+function useConnectedDisplays() {
+  const [displays, setDisplays] = useState(null);
   useEffect(() => {
     let disposed = false;
-    const refresh = async () => { try { const response = await fetch('/api/field-displays'); if (!response.ok) throw new Error(); const ids = await response.json(); if (!disposed) setConnectedDisplays(ids); } catch { if (!disposed) setConnectedDisplays([]); } };
-    void refresh(); const timer = setInterval(refresh, 3000);
+    const refresh = async () => {
+      const ids = await connectedFieldDisplays(null);
+      if (!disposed) setDisplays(ids);
+    };
+    void refresh();
+    const timer = setInterval(refresh, 3000);
     return () => { disposed = true; clearInterval(timer); };
   }, []);
+  return displays;
+}
+
+const controllerLabels = {
+  empty: 'No match', loaded: 'Hidden', next: 'On Deck', current: 'Up Next',
+  ready: 'Ready', countdown: 'Starting', running: 'Running', done: 'Finished', error: 'Timer error'
+};
+
+function controllerStatus(data, field, match) {
+  if (!match) return 'empty';
+  if (match.status === 'done') return 'done';
+  if (isActiveField(field) || field.status === 'error') return field.status;
+  if (field.status === 'ready' && match.status === 'ready') return 'ready';
+  return matchVisibility(data, field.id);
+}
+
+function ControllerMatch({ data, field, match, now }) {
+  if (!match) return <strong>Nothing loaded yet</strong>;
+  const duration = matchDuration(field, data.event);
+  let seconds = match.status === 'done' ? 0 : duration;
+  if (field?.status === 'running') seconds = matchSecondsRemaining(field.startAt, duration, now);
+  if (field?.status === 'countdown') seconds = secondsRemaining(field.countdownUntil, now);
+  const teams = [match.teamA, match.teamB].filter(Boolean).map(number =>
+    [number, teamById(data, number)?.name].filter(Boolean).join(' '));
+  return <>
+    <strong>{match.name}{field?.currentMatch === match.id && <> · <time>{fmt(seconds)}</time></>}</strong>
+    <span>{teams.join(' · ') || 'No teams assigned'}</span>
+  </>;
+}
+
+function AbortMatchControl({ field, match, duration, onAbort }) {
+  const dialog = useRef(null);
+  const cancel = useRef(null);
+  const close = () => dialog.current.close();
+  return <>
+    <button data-tone="danger" onClick={() => {
+      dialog.current.showModal();
+      cancel.current.focus();
+    }}>Abort Match</button>
+    {createPortal(
+      <dialog ref={dialog} className="match-start-dialog mc-abort" aria-labelledby="abort-title" aria-describedby="abort-description">
+        <section className="modal-card">
+          <div className="modal-heading">
+            <div>
+              <h2 id="abort-title">Abort match?</h2>
+              <p>{match.name} · {field.name}</p>
+            </div>
+            <button className="icon-button" aria-label="Close dialog" onClick={close}><Icon name="close" /></button>
+          </div>
+          <p id="abort-description">This will stop the {field.status === 'countdown' ? 'countdown' : 'match'}, reset the timer to {fmt(duration)}, and return the match to Up Next.</p>
+          <div className="modal-actions">
+            <button ref={cancel} className="button button-muted" onClick={close}>Cancel</button>
+            <Button tone="danger" icon="stop" onClick={() => { close(); onAbort(); }}>Abort Match</Button>
+          </div>
+        </section>
+      </dialog>, document.body
+    )}
+  </>;
+}
+
+function ControllerActions({ data, field, match, queued, status, save }) {
+  const update = transition => save(previous => {
+    const latest = fieldById(previous, field.id);
+    if (!latest || latest.currentMatch !== field.currentMatch || latest.status !== field.status) return previous;
+    return transition(previous, field.id);
+  });
+  const action = (label, tone, press, reason) =>
+    <button key={label} data-tone={tone} disabled={!!reason} title={reason} onClick={press}>{label}</button>;
+  if (!match) {
+    if (field.loadedBreakId) return <p>Clear the break at Match control first.</p>;
+    return queued && action('Load', 'load', () => update(previous => loadMatch(previous, queued.id, field.id)));
+  }
+  if (status === 'done') return action('Clear', 'clear', () => update(discardMatch));
+  if (isActiveField(field)) return <AbortMatchControl key={matchClockKey(field)} field={field} match={match}
+    duration={matchDuration(null, data.event)} onAbort={() => update(abortMatch)} />;
+  if (status === 'ready') return <>
+    {action('Start', 'go', () => requestMatchAction(data, save, field.id, 'start', { holdFinished: true }))}
+    {action('Unready', 'danger', () => update(unreadyMatch))}
+  </>;
+  const stages = [['loaded', hideMatch], ['next', nextUpMatch], ['current', currentMatch]];
+  const blockers = status === 'current' ? matchReadyBlockers(data, field.id) : [];
+  return <>
+    {stages.filter(([stage]) => stage !== status).map(([stage, transition]) =>
+      action(controllerLabels[stage], stage, () => update(transition), matchVisibilityBlocker(data, field.id, stage)))}
+    {status === 'current' && !blockers.length && action('Ready', 'go', () => requestMatchAction(data, save, field.id, 'ready'))}
+    {blockers.length > 0 && <small>{blockers[0]}</small>}
+  </>;
+}
+
+function ControllerProfile({ user, logout }) {
+  const taps = useRef([]);
+  const [signingOut, setSigningOut] = useState(false);
+  const tapAvatar = async () => {
+    const now = performance.now();
+    taps.current = taps.current.filter(time => now - time <= 1000);
+    taps.current.push(now);
+    if (taps.current.length < 3) return;
+    taps.current = [];
+    setSigningOut(true);
+    await logout();
+    setSigningOut(false);
+  };
+  const initials = user.name.split(/\s+/).map(part => part[0]).join('').toUpperCase();
+  return <div className="mc-profile">
+    <span>{user.name}</span>
+    <button className="user-avatar" disabled={signingOut} onClick={tapAvatar}
+      title="Triple-tap to sign out" aria-label="Triple-tap to sign out">{initials}</button>
+  </div>;
+}
+
+function ControllerEventName({ name }) {
+  const timer = useRef(null);
+  const cancelHold = useCallback(() => {
+    clearTimeout(timer.current);
+    timer.current = null;
+  }, []);
+  useEffect(() => {
+    window.addEventListener('blur', cancelHold);
+    return () => {
+      window.removeEventListener('blur', cancelHold);
+      cancelHold();
+    };
+  }, [cancelHold]);
+  const openDesk = () => location.assign('/');
+  const startHold = event => {
+    if (!event.isPrimary || event.button !== 0) return;
+    cancelHold();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    timer.current = setTimeout(openDesk, 1000);
+  };
+  const checkHold = event => {
+    if (timer.current === null) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom) cancelHold();
+  };
+  return <h1><button type="button" title="Hold to return to Spark"
+    onPointerDown={startHold} onPointerMove={checkHold} onPointerUp={cancelHold}
+    onPointerCancel={cancelHold} onLostPointerCapture={cancelHold}
+    onContextMenu={event => event.preventDefault()}
+    onClick={event => { if (event.detail === 0) openDesk(); }}>{name}</button></h1>;
+}
+
+function MatchController({ user, logout, data, save, now, online, saving, notice, dismissNotice }) {
+  const [selection, select] = useState({});
+  const displays = useConnectedDisplays();
+  const field = fieldById(data, selection.fieldId) || data.fields[0];
+  const match = matchById(data, field?.currentMatch);
+  const status = controllerStatus(data, field, match);
+  const activeField = data.fields.find(isActiveField);
+  const activeBreak = activeScheduleBreak(data, now);
+  const loadedFields = new Map(data.fields.filter(item => item.currentMatch).map(item => [item.currentMatch, item]));
+  const schedule = sortMatchesByTime(data.matches.filter(item => item.type !== 'Non Break Item' &&
+    (item.status === 'scheduled' || loadedFields.has(item.id))));
+  const queue = schedule.filter(item => !loadedFields.has(item.id) &&
+    (item.fieldId === field?.id || !fieldById(data, item.fieldId)));
+  const queued = queue.find(item => item.id === selection.matchId) || queue[0];
+  const shown = match || queued;
+  const tapScheduleMatch = (item, assigned) => {
+    const fieldId = assigned?.id ?? field.id;
+    const canLoad = online && !saving && assigned && assigned.id === item.fieldId &&
+      !assigned.currentMatch && !assigned.loadedBreakId && !isActiveField(assigned) && item.status === 'scheduled';
+    const tappedAt = performance.now();
+    const doubleTap = canLoad && selection.matchId === item.id && selection.fieldId === fieldId &&
+      selection.tappedAt != null && tappedAt - selection.tappedAt <= 450;
+    select({ fieldId, matchId: item.id, tappedAt: canLoad && !doubleTap ? tappedAt : null });
+    if (!doubleTap) return;
+    save(previous => {
+      const target = fieldById(previous, fieldId);
+      const scheduled = matchById(previous, item.id);
+      if (!target || target.currentMatch || target.loadedBreakId || scheduled?.fieldId !== fieldId ||
+          scheduled.status !== 'scheduled' || previous.fields.some(candidate => candidate.currentMatch === item.id)) return previous;
+      return loadMatch(previous, item.id, fieldId);
+    });
+  };
+  const accent = data.audience.accentColor && validAudienceAccentColor(data.audience.accentColor)
+    ? data.audience.accentColor : '#2f765c';
+  return <main className="match-controller" aria-label="Match Controller">
+    <header className="mc-topbar" style={{ backgroundColor: accent, color: inkOn(accent) }}>
+      <ControllerEventName name={data.event.name} />
+      <ControllerProfile user={user} logout={logout} />
+    </header>
+    {notice && <div className="event-notice" role="alert">{notice}<button aria-label="Dismiss notice" onClick={dismissNotice}>×</button></div>}
+    <div className="mc-left">
+      <section className="mc-fields" aria-label="Fields">
+        {data.fields.map(candidate => {
+          const loaded = matchById(data, candidate.currentMatch);
+          const stage = controllerStatus(data, candidate, loaded);
+          return <button key={candidate.id} data-stage={stage} aria-pressed={candidate === field} onClick={() => select({ fieldId: candidate.id })}>
+            <span className="mc-name"><i style={{ background: candidate.color }} />{candidate.name}
+              <span className="mc-badge">{controllerLabels[stage]}</span>
+            </span>
+            {online && displays && !displays.includes(candidate.id) && <span className="mc-warning"><Icon name="alert" size={16} /> No Display Connected</span>}
+            <ControllerMatch key={loaded?.id} data={data} field={candidate} match={loaded} now={now} />
+          </button>;
+        })}
+        {!field && <p>Add fields in Settings to run matches.</p>}
+      </section>
+      <section className="mc-panel">
+        <h2>Schedule</h2>
+        <div className="mc-list">
+          {schedule.map(item => {
+            const loaded = loadedFields.get(item.id);
+            const assigned = loaded || fieldById(data, item.fieldId);
+            return <button key={item.id} aria-pressed={item === shown} disabled={!field}
+              style={loaded ? { '--field-color': loaded.color } : undefined}
+              onClick={() => tapScheduleMatch(item, assigned)}>
+              <span><ControllerMatch data={data} match={item} /></span>
+              <code>{assigned?.name || 'Unassigned'}</code>
+            </button>;
+          })}
+          {!schedule.length && <p>No matches queued</p>}
+        </div>
+      </section>
+    </div>
+    <div className="mc-right">
+      <section className="mc-control">
+        <header data-stage={status}>
+          <h2 key={field?.id}>{field?.name || 'Match Controller'}</h2>
+          <span key={status}>{controllerLabels[status]}</span>
+        </header>
+        <div className="mc-details" key={shown?.id}>
+          {field && shown ? <ControllerMatch data={data} field={field} match={shown} now={now} /> : <strong>No matches queued</strong>}
+        </div>
+        <fieldset className="mc-actions" disabled={!online || saving}>
+          {field && <ControllerActions {...{ data, field, match, queued, status, save }} />}
+        </fieldset>
+      </section>
+      <section className="mc-panel mc-audience">
+        <h2>Audience controls <small role="status">{!online ? 'Server disconnected' : saving ? 'Saving…' : ''}</small></h2>
+        <fieldset disabled={!online || saving}>
+          <AudienceSourceSwitcher data={data} save={save} displayMode={audienceDisplayMode(data, activeField, activeBreak)}
+            displayMatch={matchById(data, audienceField(data)?.currentMatch)} activeField={activeField} activeBreak={activeBreak} />
+        </fieldset>
+      </section>
+    </div>
+  </main>;
+}
+
+function ControlPage({ data, save, now, driftMs, online, setModal, openDisplay, go, resumeSetup }) {
+  const timingErrorLimit = data.event.timeErrorLimit ?? freshEvent().event.timeErrorLimit;
+  const connectedDisplays = useConnectedDisplays() ?? [];
   const running = data.fields.filter(f => f.status === 'running' || f.status === 'countdown').length;
   const ready = data.fields.filter(f => f.status === 'ready').length;
   const activeField = data.fields.find(isActiveField);
@@ -522,7 +801,7 @@ function ControlPage({ data, save, now, driftMs, online, setModal, openDisplay, 
   const actionAll = status => {
     if (status === 'running') {
       const next = data.fields.find(f => f.status === 'ready' && f.currentMatch);
-      if (next) requestMatchStart(data, save, next.id);
+      if (next) requestMatchAction(data, save, next.id, 'start');
     } else save(previous => previous.fields.filter(isActiveField).reduce((state, field) => abortMatch(state, field.id), previous));
   };
   const targetField = match => fieldById(data, match.fieldId) || data.fields.find(f => !f.currentMatch) || data.fields[0];
@@ -550,9 +829,9 @@ function ControlPage({ data, save, now, driftMs, online, setModal, openDisplay, 
     <div className="stat-row"><div className="stat-card"><span>FIELDS RUNNING</span><b>{running} <small>/ {data.fields.length}</small></b><i className="stat-mark green">↗</i></div><div className="stat-card"><span>READY TO START</span><b>{ready}</b><i className="stat-mark lilac">◷</i></div><div className="stat-card"><span>MATCHES LEFT</span><b>{data.matches.filter(m => m.status !== 'done').length}</b><i className="stat-mark amber">▦</i></div><div className="stat-card"><span>TEAMS CHECKED IN</span><b>{data.teams.length}<small> teams</small></b><i className="stat-mark coral">✳</i></div></div>
 
     <div className="control-matches-column"><section className="section-block"><div className="section-head"><div><h2>Fields <span className="live-count"><i /> LIVE</span></h2><p>Field timers update across all connected screens.</p></div><div className="inline-actions"><Button tone="muted" onClick={() => actionAll('running')} disabled={!ready || !!activeField}><Icon name="play" size={14} /> Start next ready</Button><Button tone="muted" onClick={() => actionAll('ready')} disabled={!running}><Icon name="stop" size={14} /> Stop all</Button></div></div>
-    <div className="field-grid">{data.fields.map(field => { const match = matchById(data, field.currentMatch); const isReady = field.status === 'ready' && match?.status === 'ready'; const isCurrent = data.audience.currentFieldId === field.id; const cardStatus = !match ? 'empty' : field.status === 'ready' && match.status === 'loaded' ? 'loaded' : field.status; return <article key={field.id} className={`field-card field-card-${cardStatus} ${!connectedDisplays.includes(field.id) ? 'field-no-display' : ''}`}><div className="field-card-head"><div className="field-name"><span className="field-color" style={{ background: field.color }} />{field.name}<Status status={cardStatus} />{!connectedDisplays.includes(field.id) && <span className="no-display-warning"><Icon name="alert" size={14} />No Display Connected</span>}{data.event.announcerOK && match && match.type !== 'Test Match' && (isReady || isCurrent && ['loaded', 'next', 'current', 'stopped'].includes(field.status) && ['loaded', 'next', 'current', 'stopped'].includes(match.status)) && !match.announcerReady && <span className="no-display-warning announcer-field-status" role="status"><Icon name="alert" size={14} />Announcer Not Ready</span>}</div><button className="icon-button" aria-label="Field actions" onClick={() => setModal(`field:${field.id}`)}><Icon name="more" size={17} /></button></div>{match ? <><div className={`match-label ${match.type === 'Test Match' ? 'test-match-label' : ''}`}>{match.name}{match.type === 'Test Match' && <span className="test-match-badge">Test Match</span>}</div><MatchTeams data={data} match={match} /><div className="field-card-bottom"><FieldTimer field={field} match={match} data={data} now={now} /><div className="field-buttons">{match.type === 'Non Break Item' ? <><Button tone="ready" onClick={() => save(previous => onDeckScheduleItem(previous, match.id))}>On Deck</Button><Button tone="danger-soft" className="item-dismiss-button" onClick={() => save(previous => dismissScheduleItem(previous, match.id))}>Dismiss</Button></> : <>{field.status === 'running' || field.status === 'countdown' ? <Button tone="danger-soft" icon="stop" onClick={() => save(previous => abortMatch(previous, field.id))}>Stop match</Button> : isReady ? <><Button tone="primary" icon="play" disabled={!!activeField} title={activeField ? `Stop the match on ${activeField.name} first` : matchBreakBlocker(data) || undefined} onClick={() => requestMatchStart(data, save, field.id)}>Start match</Button><Button tone="danger-soft" className="unready-button" onClick={() => save(previous => unreadyMatch(previous, field.id))}>Un-Ready</Button></> : isCurrent ? <Button tone="primary" onClick={() => requestMatchReady(data, save, field.id)}>Ready</Button> : null}{!isReady && !isActiveField(field) && <><MatchVisibilityControl data={data} field={field} match={match} save={save} /><button className="button button-quiet" disabled={isActiveField(field)} title={isActiveField(field) ? "Stop the match before unloading" : undefined} onClick={() => save(previous => discardMatch(previous, field.id))}>{field.status === 'stopped' ? 'Discard' : 'Unload'}</button></>}</>}</div></div></> : <div className="empty-field"><div className="empty-field-icon">＋</div><div><b>Nothing loaded yet</b><span>Prepare this field for the next match.</span></div><Button tone="ready" onClick={() => setModal(`load:${field.id}`)}>Load match</Button></div>}</article>; })}</div>
+    <div className="field-grid">{data.fields.map(field => { const match = matchById(data, field.currentMatch); const isReady = field.status === 'ready' && match?.status === 'ready'; const isCurrent = data.audience.currentFieldId === field.id; const cardStatus = !match ? 'empty' : field.status === 'ready' && match.status === 'loaded' ? 'loaded' : field.status; return <article key={field.id} className={`field-card field-card-${cardStatus} ${!connectedDisplays.includes(field.id) ? 'field-no-display' : ''}`}><div className="field-card-head"><div className="field-name"><span className="field-color" style={{ background: field.color }} />{field.name}<Status status={cardStatus} />{!connectedDisplays.includes(field.id) && <span className="no-display-warning"><Icon name="alert" size={14} />No Display Connected</span>}{data.event.announcerOK && match && match.type !== 'Test Match' && (isReady || isCurrent && ['loaded', 'next', 'current', 'stopped'].includes(field.status) && ['loaded', 'next', 'current', 'stopped'].includes(match.status)) && !match.announcerReady && <span className="no-display-warning announcer-field-status" role="status"><Icon name="alert" size={14} />Announcer Not Ready</span>}</div><button className="icon-button" aria-label="Field actions" onClick={() => setModal(`field:${field.id}`)}><Icon name="more" size={17} /></button></div>{match ? <><div className={`match-label ${match.type === 'Test Match' ? 'test-match-label' : ''}`}>{match.name}{match.type === 'Test Match' && <span className="test-match-badge">Test Match</span>}</div><MatchTeams data={data} match={match} /><div className="field-card-bottom"><FieldTimer field={field} match={match} data={data} now={now} /><div className="field-buttons">{match.type === 'Non Break Item' ? <><Button tone="ready" onClick={() => save(previous => onDeckScheduleItem(previous, match.id))}>On Deck</Button><Button tone="danger-soft" className="item-dismiss-button" onClick={() => save(previous => dismissScheduleItem(previous, match.id))}>Dismiss</Button></> : <>{field.status === 'running' || field.status === 'countdown' ? <Button tone="danger-soft" icon="stop" onClick={() => save(previous => abortMatch(previous, field.id))}>Stop match</Button> : isReady ? <><Button tone="primary" icon="play" disabled={!!activeField} title={activeField ? `Stop the match on ${activeField.name} first` : matchBreakBlocker(data) || undefined} onClick={() => requestMatchAction(data, save, field.id, 'start')}>Start match</Button><Button tone="danger-soft" className="unready-button" onClick={() => save(previous => unreadyMatch(previous, field.id))}>Un-Ready</Button></> : isCurrent ? <Button tone="primary" onClick={() => requestMatchAction(data, save, field.id, 'ready')}>Ready</Button> : null}{!isReady && !isActiveField(field) && <><MatchVisibilityControl data={data} field={field} match={match} save={save} /><button className="button button-quiet" disabled={isActiveField(field)} title={isActiveField(field) ? "Stop the match before unloading" : undefined} onClick={() => save(previous => discardMatch(previous, field.id))}>{field.status === 'stopped' ? 'Discard' : 'Unload'}</button></>}</>}</div></div></> : <div className="empty-field"><div className="empty-field-icon">＋</div><div><b>Nothing loaded yet</b><span>Prepare this field for the next match.</span></div><Button tone="ready" onClick={() => setModal(`load:${field.id}`)}>Load match</Button></div>}</article>; })}</div>
     </section><section className="panel upcoming-panel"><div className="panel-heading"><div><h2>Up next</h2><p>Matches and breaks in the schedule</p></div><button className="text-button" onClick={() => go('schedule')}>Full schedule <Icon name="arrow" size={14} /></button></div>{upcoming.length ? upcoming.map(renderUpcoming) : <div className="clean-empty">Everything is loaded. Add the next matches from Schedule.</div>}</section></div>
-    <div className="lower-grid"><aside className="display-controls-rail"><section className="panel audience-panel"><div className="panel-heading"><div><h2>Audience display</h2><p>What the room sees right now</p></div><span className="display-ready"><i /> READY</span></div><AudienceScreen data={data} now={now} online={online} preview /><p className="audience-follow-note">{displayMode === 'sponsors' ? 'Sponsor images, names, and taglines scroll automatically in a loop.' : displayMode === 'schedule' ? 'Showing the next seven items with the active event timer.' : displayMode === 'countdown' ? (countdown ? `Showing the countdown for ${countdown.name}.` : 'Start a countdown from Up next to show it here.') : activeField ? `Following ${activeField.name}. Stop this match to start another field.` : activeBreak ? `${activeBreak.title} ends in ${fmt(breakSecondsRemaining(activeBreak, now, data.event))}.` : "Select Up Next to choose the match shown on the audience display."}</p><AudienceSourceSwitcher data={data} save={save} displayMode={displayMode} displayMatch={displayMatch} activeField={activeField} activeBreak={activeBreak} /><Button tone="muted" icon="monitor" className="open-display-button" onClick={() => openDisplay('audience')}>Open audience window <Icon name="arrow" size={14} /></Button></section>{data.fields.some(field => field.mode === 'awards') && <section className="control-awards"><div className="section-head"><div><h2>Awards mode</h2><p>All field screens are showing awards.</p></div><Button tone="muted" onClick={() => save(p => ({ ...p, fields: p.fields.map(f => ({ ...f, mode: 'matches' })), audience: { ...p.audience, awardsMode: false, mode: 'blank', awardPresentation: 'hidden' } }))}>Return to matches</Button></div><AwardPresenter data={data} save={save} /></section>}</aside></div>
+    <div className="lower-grid"><aside className="display-controls-rail"><section className="panel audience-panel"><div className="panel-heading"><div><h2>Audience display</h2><p>What the room sees right now</p></div><span className="display-ready"><i /> READY</span></div><AudienceScreen data={data} now={now} online={online} preview /><p className="audience-follow-note">{displayMode === 'sponsors' ? 'Sponsor images, names, and taglines scroll automatically in a loop.' : displayMode === 'schedule' ? 'Showing the next seven items with the active event timer.' : displayMode === 'countdown' ? (countdown ? `Showing the countdown for ${countdown.name}.` : 'Start a countdown from Up next to show it here.') : activeField ? `Following ${activeField.name}. Stop this match to start another field.` : activeBreak ? `${activeBreak.title} ends in ${fmt(breakSecondsRemaining(activeBreak, now, data.event))}.` : "Select Up Next to choose the match shown on the audience display."}</p><AudienceSourceSwitcher data={data} save={save} displayMode={displayMode} displayMatch={displayMatch} activeField={activeField} activeBreak={activeBreak} /><Button tone="muted" icon="monitor" className="open-display-button" onClick={() => openDisplay('audience')}>Open audience window with sound <Icon name="arrow" size={14} /></Button><Button tone="muted" className="open-display-button" onClick={() => openDisplay('audience', { audio: '0' })}>Open silent broadcast window</Button></section>{data.fields.some(field => field.mode === 'awards') && <section className="control-awards"><div className="section-head"><div><h2>Awards mode</h2><p>All field screens are showing awards.</p></div><Button tone="muted" onClick={() => save(p => ({ ...p, fields: p.fields.map(f => ({ ...f, mode: 'matches' })), audience: { ...p.audience, awardsMode: false, mode: 'blank', awardPresentation: 'hidden' } }))}>Return to matches</Button></div><AwardPresenter data={data} save={save} /></section>}</aside></div>
   </>;
 }
 
@@ -745,44 +1024,165 @@ function TeamsPage({ data, setModal }) {
 
 function AwardPresenter({ data, save }) {
   const current = data.awards.find(a => a.id === data.audience.awardId);
-  const team = teamById(data, current?.team);
-  const person = awardPersonName(current);
   const presentation = data.audience.mode === 'awards' ? awardPresentation(data.audience) : 'hidden';
-  const revealed = presentation === 'recipient' && hasAwardRecipient(current);
+  const recipient = revealedAwardRecipient(current, presentation);
+  const team = teamById(data, recipient?.team);
+  const defaultRank = presentation === 'first' ? 'first' : 'second';
+  const selectedRank = current?.secondTeam ? data.audience.awardRank || defaultRank : '';
+  const options = data.awards.flatMap(award => (award.secondTeam ? ['second', 'first'] : ['']).map(rank => ({
+    awardId: award.id, rank, value: JSON.stringify([award.id, rank]),
+    label: rank ? `${award.name} — ${rank === 'first' ? 'Winner' : 'Finalist'}` : award.name,
+  })));
+  const selectOption = value => {
+    const option = options.find(item => item.value === value);
+    if (!option) return;
+    save(prev => ({ ...prev, audience: {
+      ...prev.audience, awardId: option.awardId, awardRank: option.rank,
+      awardTitleRank: prev.audience.awardId === option.awardId ? awardTitleRank(current, prev.audience) : '',
+      awardPresentation: prev.audience.awardId === option.awardId ? awardPresentation(prev.audience) : 'hidden',
+    } }));
+  };
   const setPresentation = next => save(state => presentAward(state, next));
   return <section className="panel presenter-panel">
     <div className="panel-heading"><div><h2>Presenter</h2><p>Present awards on the audience display</p></div></div>
     <label className="form-label">Award
-      <select value={current?.id || ''} onChange={e => save(prev => ({ ...prev, audience: { ...prev.audience, awardId: e.target.value, awardPresentation: 'hidden' } }))}>
+      <select value={current ? JSON.stringify([current.id, selectedRank]) : ''} onChange={e => selectOption(e.target.value)}>
         <option value="" disabled>Choose an award</option>
-        {data.awards.map(award => <option key={award.id} value={award.id}>{award.name}</option>)}
+        {options.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
       </select>
     </label>
     <div className="award-stage">
       <div className="stage-kicker">AWARD</div>
       {current?.name && presentation !== 'hidden' ? <>
         <b className="stage-award-name">{current.name}</b>
-        <div className={`stage-recipient ${revealed ? 'revealed' : ''}`}>
-          {revealed ? current.team ? <>
-            <strong>{current.team}</strong>{team?.name}
-            {person && <small>{person}</small>}
-          </> : <strong>{person}</strong> : 'Award name visible'}
+        <div className={`stage-recipient ${recipient ? 'revealed' : ''}`}>
+          {recipient ? recipient.team ? <>
+            {recipient.place && <small>{recipient.place}</small>}
+            <strong>{recipient.team}</strong>{team?.name}
+            {recipient.person && <small>{recipient.person}</small>}
+          </> : <strong>{recipient.person}</strong> : 'Award name visible'}
         </div>
       </> : <div className="stage-empty">Nothing on the audience display</div>}
     </div>
     <div className="presenter-buttons">
       <Button tone="primary" disabled={!current} aria-pressed={presentation === 'title'} onClick={() => setPresentation('title')}>Show award name</Button>
-      <Button tone="muted" disabled={!hasAwardRecipient(current)} aria-pressed={presentation === 'recipient'} onClick={() => setPresentation('recipient')}>{current?.team ? 'Reveal team' : 'Reveal recipient'}</Button>
+      {selectedRank ? <Button tone="muted" icon={selectedRank === 'first' ? 'trophy' : 'award'}
+        disabled={selectedRank === 'first' ? presentation !== 'second' : ['second', 'first'].includes(presentation)}
+        aria-pressed={presentation === selectedRank} onClick={() => setPresentation(selectedRank)}>
+        {selectedRank === 'first' ? 'Reveal Winner' : 'Reveal Finalist'}
+      </Button> : <Button tone="muted" disabled={!hasAwardRecipient(current)} aria-pressed={presentation === 'recipient'} onClick={() => setPresentation('recipient')}>{current?.team ? 'Reveal team' : 'Reveal recipient'}</Button>}
       <Button tone="quiet" disabled={presentation === 'hidden'} aria-pressed={presentation === 'hidden'} onClick={() => setPresentation('hidden')}>Hide lower third</Button>
     </div>
+    {selectedRank === 'first' && !['second', 'first'].includes(presentation) && <p>Select and reveal the Finalist before revealing the Winner.</p>}
     <Button tone="quiet" icon="monitor" className="open-display-button" onClick={() => window.open(`${location.origin}/?screen=audience`, '_blank', 'noopener')}>Open audience display</Button>
   </section>;
 }
 
+function AwardRecipientControl({ children }) {
+  return <div className="award-recipient-control">
+    {children}
+    <span className="award-recipient-mask" aria-hidden="true"><span>{'M'.repeat(64)}</span></span>
+  </div>;
+}
+
+function AwardTeamSelect({ teams, value, onChange, exclude, allowEmpty = true, ...props }) {
+  return <select {...props} value={value || ''} onChange={e => onChange(e.target.value)}>
+    <option value="" disabled={!allowEmpty}>No team</option>
+    {teams.filter(team => team.number !== exclude).map(team => <option key={team.number} value={team.number}>{team.number} · {team.name}</option>)}
+  </select>;
+}
+
+function AwardSetup({ awards, online, saveConfirmed, close }) {
+  const dialogRef = useRef(null);
+  const [selected, setSelected] = useState([]);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    dialog.showModal();
+    return () => dialog.close();
+  }, []);
+
+  const pending = selected.filter(name => !includesAwardName(awards, name));
+  async function addSelected() {
+    setSaving(true);
+    const saved = await saveConfirmed(state => addPresetAwards(state, pending, id));
+    if (saved) close();
+    else {
+      setSaving(false);
+      setError('Could not add the selection. Check the current list and try again.');
+    }
+  }
+
+  return <dialog ref={dialogRef} className="award-setup-panel" aria-labelledby="award-setup-title"
+    onCancel={event => { event.preventDefault(); if (!saving) close(); }}>
+    <div className="modal-heading"><div><h2 id="award-setup-title">Setup Awards</h2><p>Select awards to add to the ceremony.</p></div>
+      <Button tone="muted" icon="close" aria-label="Close setup awards" disabled={saving} onClick={close} />
+    </div>
+    {presetAwardNames.map(name => {
+      const added = includesAwardName(awards, name);
+      return <label key={name} className="award-preset-option">
+        <input type="checkbox" disabled={added || saving} checked={added || selected.includes(name)}
+          onChange={event => setSelected(event.target.checked ? [...selected, name] : selected.filter(item => item !== name))} />
+        {name}{added && <small>Already added</small>}
+      </label>;
+    })}
+    {error && <p role="alert">{error}</p>}
+    {!online && <p role="status">Reconnect to add awards.</p>}
+    <div className="modal-actions">
+      <Button tone="muted" disabled={saving} onClick={close}>Cancel</Button>
+      <Button tone="primary" disabled={!online || saving || !pending.length} onClick={addSelected}>{saving ? 'Adding…' : 'Add selected awards'}</Button>
+    </div>
+  </dialog>;
+}
+
 function AwardsPage({ data, save, setModal }) {
+  const orderButton = useAwardOrder(data.awards, save);
   const [blindMode, setBlindMode] = useState(true);
   const changeAward = (awardId, updates) => save(state => updateAward(state, awardId, updates));
-  return <><PageHeading eyebrow="CEREMONY" title="Awards" description="" actions={<><label className="blind-mode-toggle"><input type="checkbox" role="switch" checked={blindMode} onChange={e => setBlindMode(e.target.checked)} /><span className="blind-mode-track" aria-hidden="true" /><span>Blind Mode</span></label><Button tone="primary" icon="plus" onClick={() => setModal('add-award')}>New award</Button></>} /><div className={`awards-layout ${blindMode ? 'awards-blind-mode' : ''}`}><section className="panel award-list-panel"><table className="awards-table"><thead><tr><th>Award</th><th>Team (optional)</th><th>Person (optional)</th><th>Status</th><th>Actions</th></tr></thead><tbody>{data.awards.map(a => <tr key={a.id} className={a.id === data.audience.awardId ? 'award-selected' : ''}><td><button className="award-name-button" onClick={() => setModal(`edit-award:${a.id}`)}>{a.name}</button></td><td><select value={a.team ?? ''} onChange={e => changeAward(a.id, { team: e.target.value })}><option value="">No team</option>{data.teams.map(t => <option key={t.number} value={t.number}>{t.number} · {t.name}</option>)}</select></td><td><input value={a.person ?? ''} placeholder="Add a person" onChange={e => changeAward(a.id, { person: e.target.value })} /></td><td><Status status={awardStatus(a)} /></td><td><select className="match-action-select" aria-label={`Actions for ${a.name}`} defaultValue="" onChange={e => { if (e.target.value === 'edit') setModal(`edit-award:${a.id}`); if (e.target.value === 'delete') setModal(`delete-award:${a.id}`); e.target.value = ''; }}><option value="" disabled>Actions</option><option value="edit">Edit</option><option value="delete">Delete</option></select></td></tr>)}</tbody></table></section><AwardPresenter data={data} save={save} /></div></>;
+  return <>
+    <PageHeading eyebrow="CEREMONY" title="Awards" description="" actions={<>
+      <label className="blind-mode-toggle"><input type="checkbox" role="switch" checked={blindMode} onChange={e => setBlindMode(e.target.checked)} /><span className="blind-mode-track" aria-hidden="true" /><span>Blind Mode</span></label>
+      <Button icon="sliders" onClick={() => setModal('setup-awards')}>Setup Awards</Button>
+      <Button tone="primary" icon="plus" onClick={() => setModal('add-award')}>New award</Button>
+    </>} />
+    <div className={`awards-layout ${blindMode ? 'awards-blind-mode' : ''}`}>
+      <section className="panel award-list-panel">
+        <table className="awards-table">
+          <thead><tr><th>Award</th><th>Team (optional)</th><th>Person (optional)</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody>{data.awards.map((award, index) => <tr key={award.id} className={award.id === data.audience.awardId ? 'award-selected' : ''}>
+            <td><div className="award-name-cell">
+              <div className="award-order-controls">
+                <Button tone="muted" aria-label={`Move ${award.name} earlier`} title="Move earlier or drag to reorder" disabled={index === 0}
+                  {...orderButton(index, -1)}>↑</Button>
+                <Button tone="muted" aria-label={`Move ${award.name} later`} title="Move later or drag to reorder" disabled={index === data.awards.length - 1}
+                  {...orderButton(index, 1)}>↓</Button>
+              </div>
+              <button className="award-name-button" onClick={() => setModal(`edit-award:${award.id}`)}>{award.name}</button>
+            </div></td>
+            <td>{award.team && !awardPersonName(award) && <small>{award.secondTeam ? 'First place' : 'Winning team'}</small>}
+              <AwardRecipientControl><AwardTeamSelect teams={data.teams} aria-label={`${award.secondTeam ? 'First-place team' : 'Team'} for ${award.name}`}
+                value={award.team} exclude={award.secondTeam} allowEmpty={!award.secondTeam}
+                onChange={team => changeAward(award.id, { team })} /></AwardRecipientControl>
+              {award.team && !awardPersonName(award) && <><small>Second place (optional)</small>
+                <AwardRecipientControl><AwardTeamSelect teams={data.teams} aria-label={`Second-place team for ${award.name}`}
+                  value={award.secondTeam} exclude={award.team} onChange={secondTeam => changeAward(award.id, { secondTeam })} /></AwardRecipientControl>
+              </>}
+            </td>
+            <td>{award.secondTeam ? '—' : <AwardRecipientControl><input aria-label={`Person for ${award.name}`} value={award.person ?? ''} placeholder="Add a person"
+              onChange={e => changeAward(award.id, { person: e.target.value })} /></AwardRecipientControl>}</td>
+            <td><Status status={awardStatus(award)} /></td>
+            <td><select className="match-action-select" aria-label={`Actions for ${award.name}`} defaultValue="" onChange={e => {
+              if (e.target.value === 'edit') setModal(`edit-award:${award.id}`);
+              if (e.target.value === 'delete') setModal(`delete-award:${award.id}`);
+              e.target.value = '';
+            }}><option value="" disabled>Actions</option><option value="edit">Edit</option><option value="delete">Delete</option></select></td>
+          </tr>)}</tbody>
+        </table>
+      </section>
+      <AwardPresenter data={data} save={save} />
+    </div>
+  </>;
 }
 
 const fieldColors = [
@@ -1154,6 +1554,7 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
   const [fieldId, setFieldId] = useState((!['quick', 'schedule'].includes(type.split(':')[1]) && type.split(':')[1]) || data.fields.find(f => !f.currentMatch)?.id || data.fields[0]?.id);
   const [awardName, setAwardName] = useState(null);
   const [awardTeam, setAwardTeam] = useState(null);
+  const [awardSecondTeam, setAwardSecondTeam] = useState(null);
   const [awardPerson, setAwardPerson] = useState(null);
   const [practiceCount, setPracticeCount] = useState(3);
   const [roundCount, setRoundCount] = useState(6);
@@ -1196,6 +1597,13 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
   }, [kind, identifier]);
   const deleteTeam = data.teams.find(t => t.number === identifier);
   const editAward = data.awards.find(a => a.id === identifier);
+  const selectedAwardTeam = awardTeam ?? editAward?.team ?? '';
+  const selectedSecondTeam = awardSecondTeam ?? editAward?.secondTeam ?? '';
+  const selectedAwardPerson = awardPerson ?? editAward?.person ?? '';
+  const rankedTeamsValid = !selectedSecondTeam || (selectedAwardTeam !== selectedSecondTeam
+    && data.teams.some(team => team.number === selectedAwardTeam)
+    && data.teams.some(team => team.number === selectedSecondTeam)
+    && !selectedAwardPerson.trim());
   const deleteAward = data.awards.find(a => a.id === identifier);
   useEffect(() => {
     if (kind !== 'edit-match' || !editMatch) return;
@@ -1344,13 +1752,13 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
   return <div className="modal-backdrop" onMouseDown={e => e.target === e.currentTarget && close()}><section className="modal-card" role="dialog" aria-modal="true" aria-labelledby={kind === 'quick-menu' ? undefined : 'modal-title'} aria-label={kind === 'quick-menu' ? title : undefined} onKeyDown={e => { if (e.key === 'Escape') close(); }}><div className={`modal-heading ${kind === 'quick-menu' ? 'quick-menu-heading' : ''}`}><div><div className="eyebrow">{kind === 'add-match' && identifier === 'quick' ? 'Event Quick Actions' : kind === 'quick-menu' ? 'Event Quick Actions' : kind === 'generate' ? 'SCHEDULE BUILDER' : kind.includes('team') ? 'TEAM ROSTER' : kind.includes('award') ? 'CEREMONY' : 'EVENT SETUP'}</div>{kind !== 'quick-menu' && <h2 id="modal-title">{identifier === 'schedule' && ['add-match', 'add-break', 'add-item'].includes(kind) ? 'Add Schedule Item' : title}</h2>}{desc && <p>{desc}</p>}</div><button className="icon-button" aria-label="Close dialog" onClick={close}><Icon name="close" /></button></div>
     {!notice && identifier === 'schedule' && ['add-match', 'add-break', 'add-item'].includes(kind) && <label className="form-label schedule-item-type">Schedule item<select value={kind} onChange={e => setModal(`${e.target.value}:schedule`)}><option value="add-match">Match</option><option value="add-item">Non Break Item</option><option value="add-break">Break</option></select></label>}
     {notice ? <div className="modal-success"><span className="success-mark"><Icon name="check" /></span><b>{notice}</b></div> : <>
-    {kind === 'quick-menu' && <div className="quick-actions">{[['Prepare Next Field', 'schedule', () => setModal(`load:${data.fields.find(f => !f.currentMatch)?.id || data.fields[0]?.id}`)], ['Custom Match', 'notepad-plus', () => setModal('add-match:quick')], ['Field Mode', 'sliders', () => setModal('field-mode')], ['Launch Field Screen', 'monitor', () => { openDisplay('field'); close(); }], ['Launch Audience Window', 'monitor', () => { openDisplay('audience'); close(); }], ['Stop All Fields', 'stop', () => { save(p => p.fields.filter(isActiveField).reduce((state, field) => abortMatch(state, field.id), p)); close(); }]].map(([label, icon, action]) => <button key={label} className={`quick-action ${label === 'Stop All Fields' ? 'quick-action-danger' : ''}`} onClick={action}><Icon name={icon} />{label}<Icon name="chevron" size={15} /></button>)}</div>}
+    {kind === 'quick-menu' && <div className="quick-actions">{[['Open Match Controller', 'dashboard', () => { openDisplay('controller'); close(); }], ['Prepare Next Field', 'schedule', () => setModal(`load:${data.fields.find(f => !f.currentMatch)?.id || data.fields[0]?.id}`)], ['Custom Match', 'notepad-plus', () => setModal('add-match:quick')], ['Field Mode', 'sliders', () => setModal('field-mode')], ['Launch Field Screen', 'monitor', () => { openDisplay('field'); close(); }], ['Launch Audience Window', 'monitor', () => { openDisplay('audience'); close(); }], ['Stop All Fields', 'stop', () => { save(p => p.fields.filter(isActiveField).reduce((state, field) => abortMatch(state, field.id), p)); close(); }]].map(([label, icon, action]) => <button key={label} className={`quick-action ${label === 'Stop All Fields' ? 'quick-action-danger' : ''}`} onClick={action}><Icon name={icon} />{label}<Icon name="chevron" size={15} /></button>)}</div>}
     {kind === 'field' && actionField && <div className="modal-form">
       <div className="field-context-card"><b>{actionField.name}</b><small>{actionMatch?.name || 'Nothing is loaded yet'}</small></div>
       {actionMatch && <MatchVisibilityControl data={data} field={actionField} save={save} />}
       {isActiveField(actionField) && <p role="status">Stop the match before loading, unloading, or changing visibility.</p>}
       <div className="modal-actions">
-        <Button tone="muted" icon="monitor" onClick={() => { openDisplay('field', actionField.id); close(); }}>Open field display</Button>
+        <Button tone="muted" icon="monitor" onClick={() => { openDisplay('field', { field: actionField.id }); close(); }}>Open field display</Button>
         {actionMatch && <Button tone="danger-soft" disabled={isActiveField(actionField)}
           onClick={() => { if (save(p => discardMatch(p, actionField.id))) close(); }}>{actionField.status === 'stopped' ? 'Discard' : 'Unload'}</Button>}
         <Button tone="primary" disabled={isActiveField(actionField)} onClick={() => setModal(`load:${actionField.id}`)}>Load match</Button>
@@ -1507,7 +1915,14 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
         }}>Delete {scheduleItemKind}</Button>
       </div>
     </div>}
-    {kind === 'delete-team' && <div className="modal-form"><p className="delete-match-copy">Delete team <b>{deleteTeam?.number} · {deleteTeam?.name}</b>? Its match and award assignments will be cleared.</p><div className="modal-actions"><Button tone="muted" onClick={close}>Cancel</Button><Button tone="danger-soft" disabled={!deleteTeam} onClick={() => { save(p => ({ ...p, teams: p.teams.filter(t => t.number !== identifier), matches: p.matches.map(m => ({ ...m, teamA: m.teamA === identifier ? '' : m.teamA, teamB: m.teamB === identifier ? '' : m.teamB })), awards: p.awards.map(a => a.team === identifier ? { ...a, team: '', status: awardPersonName(a) ? 'assigned' : 'unassigned' } : a), audience: p.awards.find(a => a.id === p.audience.awardId)?.team === identifier && awardPresentation(p.audience) === 'recipient' ? { ...p.audience, awardPresentation: 'title' } : p.audience })); closeWithNotice('Team deleted'); }}>Delete team</Button></div></div>}
+    {kind === 'delete-team' && <div className="modal-form"><p className="delete-match-copy">Delete team <b>{deleteTeam?.number} · {deleteTeam?.name}</b>? Its match and award assignments will be cleared.</p><div className="modal-actions"><Button tone="muted" onClick={close}>Cancel</Button><Button tone="danger-soft" disabled={!deleteTeam} onClick={() => { save(p => {
+      let next = { ...p, teams: p.teams.filter(t => t.number !== identifier), matches: p.matches.map(m => ({ ...m, teamA: m.teamA === identifier ? '' : m.teamA, teamB: m.teamB === identifier ? '' : m.teamB })) };
+      for (const award of p.awards) {
+        if (award.team === identifier) next = updateAward(next, award.id, { team: '', secondTeam: '' });
+        else if (award.secondTeam === identifier) next = updateAward(next, award.id, { secondTeam: '' });
+      }
+      return next;
+    }); closeWithNotice('Team deleted'); }}>Delete team</Button></div></div>}
     {kind === 'delete-award' && <div className="modal-form"><p className="delete-match-copy">Delete <b>{deleteAward?.name || 'this award'}</b> from the ceremony list?</p><div className="modal-actions"><Button tone="muted" onClick={close}>Cancel</Button><Button tone="danger-soft" disabled={!deleteAward} onClick={() => { save(p => { const awards = p.awards.filter(a => a.id !== identifier); const selected = p.audience.awardId === identifier; return { ...p, awards, audience: selected ? { ...p.audience, awardId: awards[0]?.id || '', awardPresentation: 'hidden' } : p.audience }; }); closeWithNotice('Award deleted'); }}>Delete award</Button></div></div>}
     {kind === 'generate' && <form className="modal-form" onSubmit={event => {
       event.preventDefault();
@@ -1564,22 +1979,28 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
       <label className="form-label">Award name
         <input value={awardName ?? editAward?.name ?? ''} onChange={e => setAwardName(e.target.value)} placeholder="e.g. Volunteer of the Year" />
       </label>
-      <label className="form-label">Team (optional)
-        <select value={awardTeam ?? editAward?.team ?? ''} onChange={e => setAwardTeam(e.target.value)}>
-          <option value="">No team</option>
-          {data.teams.map(team => <option key={team.number} value={team.number}>{team.number} · {team.name}</option>)}
-        </select>
+      <label className="form-label">{selectedSecondTeam ? 'First-place team' : 'Winning team (optional)'}
+        <AwardTeamSelect aria-label={selectedSecondTeam ? 'First-place team' : 'Winning team (optional)'}
+          teams={data.teams} value={selectedAwardTeam} exclude={selectedSecondTeam}
+          allowEmpty={!selectedSecondTeam} onChange={setAwardTeam} />
       </label>
-      <label className="form-label">Person (optional)
-        <input value={awardPerson ?? editAward?.person ?? ''} onChange={e => setAwardPerson(e.target.value)} placeholder="Recipient name" />
+      <label className="form-label">Second-place team (optional)
+        <AwardTeamSelect aria-label="Second-place team (optional)" aria-describedby="second-place-hint"
+          teams={data.teams} value={selectedSecondTeam} exclude={selectedAwardTeam}
+          disabled={!selectedAwardTeam || Boolean(selectedAwardPerson.trim())} onChange={setAwardSecondTeam} />
       </label>
+      <small id="second-place-hint" className="time-input-hint">{selectedAwardPerson.trim() ? 'Clear the person to assign two teams.' : 'Choose a winning team, then add a second-place team to reveal before the winner.'}</small>
+      {!selectedSecondTeam && <label className="form-label">Person (optional)
+        <input value={selectedAwardPerson} onChange={e => setAwardPerson(e.target.value)} placeholder="Recipient name" />
+      </label>}
       <div className="modal-actions">
         <Button tone="muted" onClick={close}>Cancel</Button>
-        <Button tone="primary" disabled={!(awardName ?? editAward?.name ?? '').trim()} onClick={() => {
+        <Button tone="primary" disabled={!(awardName ?? editAward?.name ?? '').trim() || !rankedTeamsValid} onClick={() => {
           const changes = {
             name: (awardName ?? editAward?.name ?? '').trim(),
-            team: awardTeam ?? editAward?.team ?? '',
-            person: (awardPerson ?? editAward?.person ?? '').trim(),
+            team: selectedAwardTeam,
+            secondTeam: selectedSecondTeam,
+            person: selectedAwardPerson.trim(),
           };
           if (save(state => editAward
             ? updateAward(state, editAward.id, changes)
@@ -1623,7 +2044,7 @@ function FieldStartupClock({ offset }) {
 }
 
 function FieldScreen({ data, save, clock, fieldId, setFieldId, online, streamHealthy, notice, dismissNotice, audioEnabled = false, canControl = false, onDisplayField }) {
-  const { now, offset, offsetRef } = clock;
+  const { now, offset } = clock;
   const [fullscreen, setFullscreen] = useState(false);
   const field = fieldById(data, fieldId);
   useEffect(() => {
@@ -1632,35 +2053,8 @@ function FieldScreen({ data, save, clock, fieldId, setFieldId, online, streamHea
   }, [field?.id, onDisplayField]);
   usePageTitle(field ? `${field.name} · Field display` : 'Field display', data.event.name);
   const match = matchById(data, field?.currentMatch);
-  const [soundEnabled, setSoundEnabled] = useState(audioEnabled);
-  const [playbackError, setPlaybackError] = useState('');
-  const previousSoundField = useRef(null);
+  const { error: playbackError } = useMatchAudio(data, clock, field, { initiallyEnabled: audioEnabled });
   const duration = matchDuration(field, data.event);
-  useEffect(() => {
-    if (now === null) return;
-    const previous = previousSoundField.current;
-    const observedAt = previous?.id === field?.id && previous?.startAt === field?.startAt ? Math.max(now, previous?.observedAt ?? now) : now;
-    const current = field ? { ...field, matchStatus: match?.status, observedAt } : null;
-    const events = fieldSoundEvents(previous, current, duration, observedAt);
-    previousSoundField.current = current;
-    if (!soundEnabled) return;
-    for (const key of events.filter(key => key !== 'end')) void playSound(data.sounds[key], data.event.volume).catch(error => { setPlaybackError(error.message); setSoundEnabled(false); });
-  }, [field, match?.status, now, soundEnabled, data.sounds, data.event.volume, duration]);
-  const soundStart = field?.status === 'countdown' ? field.countdownUntil : field?.status === 'running' ? field.startAt : null;
-  const clockReady = offset !== null;
-  useEffect(() => {
-    if (!soundEnabled || !clockReady || soundStart == null) return;
-    // Convert once to monotonic time. Starting after a countdown keeps this same cue.
-    const deadline = soundStart + duration * 1000 - offsetRef.current;
-    if (deadline <= performance.now()) return;
-    const controller = new AbortController();
-    void playSound(data.sounds.end, data.event.volume, { deadline, now: () => performance.now(), signal: controller.signal }).catch(error => {
-      if (!controller.signal.aborted) { setPlaybackError(error.message); setSoundEnabled(false); }
-    });
-    // Completion updates can arrive just after the deadline. Let the scheduled
-    // sound finish; early stops and timing changes cancel it before it starts.
-    return () => { if (performance.now() < deadline) controller.abort(); };
-  }, [field?.id, field?.currentMatch, soundStart, soundEnabled, clockReady, offsetRef, data.sounds.end, data.event.volume, duration]);
   const awardsMode = !isActiveField(field) && field?.mode === 'awards';
   const activeBreak = !isActiveField(field) && (activeScheduleBreak(data, now)
     || (field?.mode === 'break' ? (data.breaks || []).find(item => item.id === field.loadedBreakId && !item.endedAt && item.status !== 'done') : null));
@@ -1678,12 +2072,16 @@ function FieldScreen({ data, save, clock, fieldId, setFieldId, online, streamHea
   const matchReady = field.status === 'ready' && match?.status === 'ready';
   const currentAudienceField = audienceField(data);
   const currentAudienceMatch = currentAudienceField?.id !== field.id ? matchById(data, currentAudienceField?.currentMatch) : null;
-  const { backgroundImage } = data.audience;
+  const { backgroundImage, accentColor } = data.audience;
+  const awardsAccent = accentColor && validAudienceAccentColor(accentColor) ? accentColor : undefined;
   const awardsBackground = backgroundImage && validAudienceBackground(backgroundImage) ? `url("${backgroundImage}")` : undefined;
   const isNotReady = field.status === 'loaded' && field.notReady;
   const bannerText = isNotReady ? 'Match Not Ready to Start - Scorekeeper' : matchReady || field.status === 'countdown' ? 'Ready To Start Match' : field.status === 'stopped' ? 'Match Aborted' : field.status === 'error' ? 'Timer Error - Match Stopped' : field.status === 'running' && remaining === 0 ? 'Match Over - Awaiting Next Match' : field.status === 'current' ? 'Up Next' : field.status === 'next' ? (currentAudienceMatch ? `On Deck After ${currentAudienceMatch.name}` : 'On Deck') : field.status === 'loaded' && match?.status === 'done' ? 'Match Over - Awaiting Next Match' : '';
   const bannerClass = isNotReady || field.status === 'stopped' || field.status === 'error' ? 'banner-danger' : field.status === 'current' || field.status === 'next' || field.status === 'loaded' || field.status === 'running' && remaining === 0 ? 'banner-warning' : 'banner-ready';
-  return <div className={`field-screen ${field.status === 'running' ? 'field-running' : ''}`} style={{ '--field-accent': field.color }}>
+  return <div className={`field-screen ${field.status === 'running' ? 'field-running' : ''}`} style={{
+    '--field-accent': field.color, '--awards-accent': awardsAccent, '--awards-ink': awardsAccent && inkOn(awardsAccent),
+    '--awards-logo-background': awardsAccent && 'color-mix(in srgb, var(--awards-accent) 70%, #101923)',
+  }}>
     <DisplayConnectionError online={online} />
     <div className="field-screen-top">
       <div className="screen-brand"><span className="screen-brand-icon"><Icon name="spark" size={20} /></span><span>SPARK</span></div>
@@ -1710,7 +2108,7 @@ function FieldScreen({ data, save, clock, fieldId, setFieldId, online, streamHea
         </div> : <div className={`field-countdown ${remaining !== null && remaining <= 30 && field.status === 'running' ? 'countdown-warning' : ''} ${remaining === 0 && field.status === 'running' ? 'countdown-over' : ''}`}><AnimatedClock key={matchClockKey(field)} value={matchReady ? fmt(data.event.matchLength) : field.status === 'countdown' ? fmt(countdown) : field.status === 'running' ? fmt(remaining) : '--:--'} /></div>}
         {bannerText && <div className={`field-status-banner ${bannerClass}`}>{bannerText}</div>}
         <div className="field-score-row"><div className="field-team"><span>TEAM A</span><b>{teamById(data, match.teamA)?.number || '—'}</b><strong>{teamById(data, match.teamA)?.name || 'TBD'}</strong></div><div className="field-vs">VS</div><div className="field-team"><span>TEAM B</span><b>{teamById(data, match.teamB)?.number || '—'}</b><strong>{teamById(data, match.teamB)?.name || 'TBD'}</strong></div></div>
-        <div className="field-control-bar">{canControl && <>{field.status === 'running' || field.status === 'countdown' ? <Button tone="danger-soft" icon="stop" onClick={() => save(previous => abortMatch(previous, field.id))}>Stop match</Button> : field.status === 'stopped' ? <>{data.audience.currentFieldId === field.id && <Button tone="primary" onClick={() => requestMatchReady(data, save, field.id)}>Ready</Button>}<Button tone="muted" onClick={() => save(previous => discardMatch(previous, field.id))}>Discard</Button></> : <Button tone="primary" icon="play" disabled={!matchReady || data.fields.some(isActiveField)} onClick={() => requestMatchStart(data, save, field.id)}>Start match</Button>}{matchReady && <Button tone="danger-soft" onClick={() => save(previous => unreadyMatch(previous, field.id))}>Un-Ready</Button>}</>}<span>ESC to exit full screen</span><span className="field-connected"><i /> {online ? 'Connected to event server' : 'Waiting for connection'}</span></div>
+        <div className="field-control-bar">{canControl && <>{field.status === 'running' || field.status === 'countdown' ? <Button tone="danger-soft" icon="stop" onClick={() => save(previous => abortMatch(previous, field.id))}>Stop match</Button> : field.status === 'stopped' ? <>{data.audience.currentFieldId === field.id && <Button tone="primary" onClick={() => requestMatchAction(data, save, field.id, 'ready')}>Ready</Button>}<Button tone="muted" onClick={() => save(previous => discardMatch(previous, field.id))}>Discard</Button></> : <Button tone="primary" icon="play" disabled={!matchReady || data.fields.some(isActiveField)} onClick={() => requestMatchAction(data, save, field.id, 'start')}>Start match</Button>}{matchReady && <Button tone="danger-soft" onClick={() => save(previous => unreadyMatch(previous, field.id))}>Un-Ready</Button>}</>}<span>ESC to exit full screen</span><span className="field-connected"><i /> {online ? 'Connected to event server' : 'Waiting for connection'}</span></div>
       </>}
     </div>
     {awardsMode ? <div className="field-screen-bottom field-awards-bottom"><span>{data.event.name} - Awards Ceremony</span></div> : <div className="field-screen-bottom" style={{ background: field.color, color: inkOn(field.color) }}><span>{data.event.name} – {field.name}</span><span>{activeBreak?.title || (field.status !== 'loaded' && field.status !== 'empty' ? match?.name : null) || 'No Match'}</span></div>}
@@ -1938,6 +2336,28 @@ function AudiencePreMatch({ data, field, match, next, countdownItem, now, exitin
   </div>;
 }
 
+function AudienceAudio({ data, clock }) {
+  const { enabled, enable, error, dismissError } = useMatchAudio(data, clock, audienceField(data), { followAudience: true });
+  const [testError, setTestError] = useState('');
+  const muted = data.event.volume <= 0;
+  if (enabled && !error) return null;
+  return <div className="audience-audio-setup">
+    {(error || (!enabled && testError)) && <p role="alert">{error || testError}</p>}
+    {enabled ? <Button tone="muted" onClick={dismissError}>Dismiss</Button> : <>
+      {muted && <p role="status">Sound volume is 0%. Adjust it under Settings → Sounds.</p>}
+      <div className="audience-audio-actions">
+        <Button tone="muted" disabled={muted} onClick={async () => {
+          dismissError();
+          setTestError('');
+          try { await playSound('Chime', data.event.volume); }
+          catch (error) { setTestError(error.message); }
+        }}>Test sound</Button>
+        <Button tone="primary" onClick={enable}>Enable match sounds</Button>
+      </div>
+    </>}
+  </div>;
+}
+
 function AudienceScreen({ data, now, online, preview = false }) {
   const previewRef = useRef(null);
   const stage = useStage(preview ? previewRef : null);
@@ -2080,21 +2500,27 @@ function AudienceScreen({ data, now, online, preview = false }) {
   if (mode === 'awards') {
     const presentation = awardPresentation(data.audience);
     if (presentation === 'hidden') return frame(null);
-    const revealed = presentation === 'recipient' && hasAwardRecipient(award);
-    const person = awardPersonName(award);
-    const team = teamById(data, award?.team);
+    const recipient = revealedAwardRecipient(award, presentation);
+    const rank = recipient?.place ? presentation : awardTitleRank(award, data.audience);
+    const team = teamById(data, recipient?.team);
     const logo = data.event.awardsLogo || data.event.seasonLogo;
     return frame(
-      <div className={`aw${revealed ? ' is-revealed' : ''}`}>
+      <div className={`aw${recipient ? ' is-revealed' : ''}`}>
         {logo && <div className="aw-logo"><img src={logo} alt={data.event.awardsLogo ? 'Awards logo' : 'Season logo'} /></div>}
-        <div className="aw-plate"><b className="aw-name">{award?.name || 'Awards Ceremony'}</b></div>
-        <div className="aw-winner" aria-hidden={!revealed}>
-          {revealed && <>
+        <div className="aw-plate">
+          <b className="aw-name">{award?.name || 'Awards Ceremony'}</b>
+          {rank && <span className={`aw-place aw-place-${rank}`}>
+            <Icon name={rank === 'first' ? 'trophy' : 'award'} />
+            {rank === 'first' ? 'Winner' : 'Finalist'}
+          </span>}
+        </div>
+        <div className="aw-winner" aria-hidden={!recipient}>
+          {recipient && <>
             <b className="aw-recipient">
-              {!person && <span className="aw-team-number">{award.team}</span>}
-              {(person || team?.name) && <span className="aw-recipient-name">{person || team.name}</span>}
+              {!recipient.person && <span className="aw-team-number">{recipient.team}</span>}
+              {(recipient.person || team?.name) && <span className="aw-recipient-name">{recipient.person || team.name}</span>}
             </b>
-            {person && award.team && <small className="aw-team-number">Team {award.team}</small>}
+            {recipient.person && recipient.team && <small className="aw-team-number">Team {recipient.team}</small>}
           </>}
         </div>
       </div>

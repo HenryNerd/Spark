@@ -68,6 +68,8 @@ test('countdown captures a duration that settings edits and a late tick cannot c
     fields: [{ ...countdown.fields[0], runDuration: 30 }]
   }, now + 1000);
   const running = advanceCountdown(elapsed, now + 5500);
+  assert.throws(() => serverTimedState(elapsed, running, now + 4999), /finish the start countdown/);
+  assert.equal(serverTimedState(elapsed, running, now + 5500).fields[0].startAt, now + 5000);
   assert.equal(running.fields[0].startAt, now + 5000);
   assert.equal(matchDuration(running.fields[0], running.event), 150);
   assert.equal(completeExpiredMatches(running, now + 154_999), running);

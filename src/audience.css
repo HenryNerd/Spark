@@ -3,6 +3,28 @@
 .aud-prematch{background:#0d1713}
 .aud-stage{position:absolute;bottom:0;width:960px;height:540px;transform-origin:0 100%}
 .aud *{box-sizing:border-box}
+
+.audience-audio-setup {
+  position: fixed;
+  z-index: 20;
+  right: 1rem;
+  bottom: 1rem;
+  max-width: min(20rem, calc(100% - 2rem));
+  text-align: right;
+}
+.audience-audio-setup [role=alert],
+.audience-audio-setup [role=status] {
+  background: #fff;
+  color: #202a26;
+  padding: .5rem;
+}
+.audience-audio-setup [role=alert] { color: #a52f2a; }
+.audience-audio-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: .5rem;
+}
 .live-clock{position:absolute;left:392px;top:452px;width:176px;height:88px;border-radius:88px 88px 0 0;display:flex;align-items:flex-end;justify-content:center;padding-bottom:8px;background:#0c1311;border:0;font-size:36px;line-height:1;font-weight:600;letter-spacing:-.05em;font-variant-numeric:tabular-nums;color:#fff}
 
 /* live: small lower third on the chroma key */
@@ -68,11 +90,14 @@
 .aw-logo{grid-area:1/1;width:252px;padding:4px 8px;background:#111}
 .aw-logo img{display:block;width:100%;height:100%;object-fit:contain}
 .aw-plate,.aw-winner{min-width:0;padding:0 16px;display:flex;flex-direction:column;justify-content:center}
-.aw-plate{grid-area:1/2;background:#fff}
+.aw-plate{grid-area:1/2;flex-direction:row;align-items:center;justify-content:flex-start;gap:12px;background:#fff}
 .aw-name{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;overflow-wrap:anywhere}
 .aw-winner{grid-row:2;grid-column:1/-1;min-height:0;overflow:hidden;background:var(--audience-accent,#ffd54a);color:var(--aw-accent-ink,#000);clip-path:inset(0 50%);transition:clip-path var(--winner-motion)}
 .aw.is-revealed .aw-winner{clip-path:inset(0)}
 .aw-recipient{flex:none;display:flex;align-items:center;gap:10px;min-width:0}
+.aw-place{flex:none;display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border:1px solid;border-radius:8px;font-size:16px;line-height:1;font-weight:700}
+.aw-place-first{background:#f5cf67;border-color:#c59a34;color:#44300a}
+.aw-place-second{background:#e1e5ea;border-color:#aab3bf;color:#303946}
 .aw-team-number{background:var(--aw-number-background,#e9ae20);color:var(--aw-number-ink,#000);padding:2px 8px;border-radius:5px}
 .aw-recipient .aw-team-number{flex:none;max-width:100%}
 .aw-winner small{align-self:flex-start;flex:none;max-width:100%;font-size:17px}

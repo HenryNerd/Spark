@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { sponsorSlide } from './sponsor-state.mjs';
 import { uploadEventImage } from './event-image-upload.mjs';
+import { createId } from './browser-id.mjs';
 import './sponsors.css';
 
 export function SponsorsPage({ data, save, Button, PageHeading }) {
@@ -27,7 +28,7 @@ export function SponsorsPage({ data, save, Button, PageHeading }) {
   const submit = event => {
     event.preventDefault();
     if (!name.trim() || !image) { setError('Add a sponsor name and upload an image.'); return; }
-    const sponsor = { id: editing || crypto.randomUUID(), name: name.trim(), tagline: tagline.trim(), image };
+    const sponsor = { id: editing || createId(), name: name.trim(), tagline: tagline.trim(), image };
     if (save(previous => ({ ...previous, sponsors: editing
       ? (previous.sponsors || []).map(item => item.id === editing ? sponsor : item)
       : [...(previous.sponsors || []), sponsor] }))) reset();

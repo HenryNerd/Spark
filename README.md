@@ -8,10 +8,12 @@ Set the event date and time zone under **Settings → Event Settings** to anchor
 
 ## Install the Spark CLI
 
+For a host migration, device setup, and a test match rehearsal, follow the [new laptop setup guide](SETUP.md).
+
 Install Node.js 22.13 or later. In macOS Terminal, Windows PowerShell, or Command Prompt, open the folder with the downloaded package and run:
 
 ```sh
-npm install -g ./spark-event-ops-1.1.0.tgz
+npm install -g ./spark-event-ops-1.2.1.tgz
 spark --help
 ```
 
@@ -97,7 +99,7 @@ In [Generic: HTTP Requests](https://bitfocus.io/connections/generic-http), set t
 
 Replace `f1` and `m1` with the IDs from Spark. Companion can save a GET response to a JSON custom variable for use in button text or triggers. Successful POSTs return the updated event/field status; errors return an `error` message. The audience selector follows the same rules as the control desk. `awards` selects the audience source only, and `stop` aborts a match or countdown rather than marking it completed.
 
-For actions on a loaded match, include `{"matchId":"m1"}` to reject the action if a different match is now loaded. A Ready or Start blocked by a disconnected field display or missing announcer approval returns `409` with `warnings`. To explicitly acknowledge those warnings, use `{"acceptWarnings":true}`. This does not bypass the requirement to ready a match before starting it or the single-active-match rule.
+Select `up-next` before `ready`, including after replacing a match. For actions on a loaded match, include `{"matchId":"m1"}` to reject the action if a different match is now loaded. A Ready or Start blocked by a disconnected field display or missing announcer approval returns `409` with `warnings`. To explicitly acknowledge those warnings, use `{"acceptWarnings":true}`. This does not bypass the requirement to ready a match before starting it or the single-active-match rule.
 
 ## Storage and migration
 
@@ -123,14 +125,25 @@ Use **Schedule → Test matches** to find and edit an existing test match. Test 
 
 A break's scheduled start and end determine whether it runs past midnight. If its scheduled end has passed when you choose **Start Break**, enter a new end time. To extend a running break, edit its end time in **Schedule**. Spark updates the deadline, completes the break when time runs out, and clears its field assignments even if the server restarts during the break.
 
-In the **Awards** presenter, choose an award, then use **Show award name**, **Reveal recipient** or **Reveal team**, and **Hide lower third** to control the audience output. The lower third can be hidden as soon as the title is visible.
+In **Awards**, open **Setup Awards**, select the presets you want, and choose **Add selected awards** to append them to the ceremony list. Use **New award** for a custom award.
+
+Click an arrow beside an award to move it one place, or hold either enabled arrow and drag up or down. Release to save the new ceremony order. Press Escape during a drag to cancel. The **Presenter** dropdown follows that order. Choose an award, then use **Show award name**, **Reveal recipient** or **Reveal team**, and **Hide lower third** to control the audience output. The lower third can be hidden as soon as the title is visible.
+
+For a two-team award, choose the winning team and a different **Second-place team**. The Presenter dropdown lists that award twice, once for **Finalist** and once for **Winner**. Select the Finalist entry and click **Reveal Finalist**. When the announcer is ready, select the Winner entry and click **Reveal Winner**. Switching between those entries keeps the current graphic on air until you cue the next reveal. The audience sees a silver Finalist badge with a medal for second place and a gold Winner badge with a trophy for first place. Choose **Show award name** to show the selected badge beside the title while keeping the team hidden. The team appears below when revealed. Choosing **Show award name** or **Hide lower third** resets the reveal order.
 
 ## Displays
 
 - Control desk: `/`
 - Field setup: `/?screen=field`
 - Direct field display: `/?screen=field&field=f1` (use an actual field ID from the event)
-- Audience display: `/?screen=audience`
+- Silent broadcast window: `/?screen=audience`
+- Audience display with match sounds: `/?screen=audience&audio=1`
+
+Open **Audience display** from the desk header or choose **Open audience window with sound** in Match control. In the new window, use **Test sound** to check the speaker output, then click **Enable match sounds**. Enable sounds again after reloading. The window follows the active field and uses the event's sound choices and volume. If an uploaded cue fails, check the file under **Settings → Sounds**. The other cues continue to play.
+
+On sound-enabled displays, the warning is scheduled for 0:30 on the match clock. A display joining after 0:30 skips the warning and can still play the end buzzer.
+
+For a feed without audio controls or match sounds, choose **Open silent broadcast window** in Match control. The desk preview is also silent. Enable sound on only one display per speaker system to avoid duplicate cues.
 
 Use **Sponsors** in the sidebar to add, edit, remove, and reorder sponsors. Each sponsor needs an image and name; a tagline is optional. PNG, JPG, WebP, and GIF images up to 5 MB are supported. Choose **Sponsors** under Match control’s Audience display, or **Show sponsors** on the Sponsors page, to run the looping slideshow. The time per sponsor can be set on the Sponsors page. Active matches and breaks keep their display priority.
 
@@ -140,19 +153,31 @@ Use **Settings → Season logo** and **Awards logo** to upload PNG, JPG, WebP, G
 
 Only one field can run or count down at a time. Active fields cannot have their match replaced or unloaded. End a running break before using Ready or Start. Stop a running match or countdown before switching fields to Awards. A start captures the match length for that run. Settings changes apply to subsequent runs. The audience display follows the active field. These rules are checked by the server before committing a change.
 
+During a running break, click **Sponsors** under **Audience display** to play the sponsor reel. Click **Break** to show the timer again. The break clock keeps running throughout.
+
+Scorekeepers can open **Match control → Quick Actions → Open Match Controller** in a separate landscape window. Tap a field to offer its next scheduled match, or tap a schedule card to choose a specific match. **Load** stages it Hidden. Double-tap a schedule card to load it Hidden on its assigned field when that field is empty. Scroll within the schedule to reach later matches. Use the main desk to unload a match before it finishes.
+
+Only one field can be **Up Next**. The other can be **On Deck**. Select **Ready** and then **Start** to use the event countdown and match length (2:30 by default). Confirm **Abort Match** to reset the clock and return to Up Next. Matches started from the controller stay **Finished** until you tap **Clear**. The audience controls follow the same source rules as the desk. Open audience windows from the desk.
+
+Loading a second match keeps the current audience scene and leaves the new match Hidden. Use the field card’s **Up Next** or **On Deck** button to stage it. **Up Next** selects the match and keeps the current audience source. Click **Pre-match** to show the matchup. Replacing a loaded match keeps the current audience scene. Use **Up Next** on the field card to stage the replacement before marking it Ready.
+
 ## Development
 
 Run `npm run start` for the database/API server, then `npm run dev` in another terminal. Vite proxies `/api` to the event server on port 4173. Run `npm test` for the event-rule and SQLite persistence checks, and `npm run build` for a production build.
 
-Run `npm pack` to build the downloadable CLI archive. Run `npm run test:package` on macOS and Windows to check a temporary global installation. You can pass an existing archive with `npm run test:package -- ./spark-event-ops-1.1.0.tgz`.
+Run `npm pack` to build the downloadable CLI archive. Run `npm run test:package` on macOS and Windows to check a temporary global installation. You can pass an existing archive with `npm run test:package -- ./spark-event-ops-1.2.1.tgz`.
 
 ### Volunteer access
 
-On first use, enter the first Scorekeeper's first name and last initial and save the generated login code privately. In **Volunteers**, Scorekeepers can add other Scorekeepers or Announcers. Spark displays each new random code once so you can share it privately with that volunteer. Use **Replace code** if a code is lost or shared accidentally. The old code and existing sign-ins expire immediately.
+In Match Controller, hold the event name for one second to return to the Spark desk while staying signed in. Tap your avatar three times within one second to sign out of this browser session. The next Scorekeeper who signs in on that tab goes straight to Match Controller.
+
+New volunteers sign in with their lowercase first name and last initial together, such as `alexm` for Alex M. If a code is in use or retired, Spark adds the first available number starting at 2, such as `alexm2`. Anyone who knows a volunteer’s name may be able to guess their code, so keep the event server on a trusted network. Existing codes continue to work after upgrading.
+
+In **Volunteers**, Scorekeepers can add other Scorekeepers or Announcers. Copy the exact code shown after setup or after adding a volunteer and share it privately with that volunteer. Use **Replace code** to issue a fresh code and expire the previous code and active sign-ins. Editing a name keeps the current code until you replace it.
 
 Volunteers sign in at `/login`. Hover or focus the account area in the sidebar to sign out. Sign-ins expire after seven days and survive ordinary server restarts. Announcers receive the schedule and match readiness information and can approve Up Next and Ready matches. Audience and field displays open without signing in. A public audience display receives an award's recipient only during that award's reveal. Field display controls that change the event require a Scorekeeper session.
 
-Upgrading keeps existing volunteer accounts, roles, and unexpired sign-ins. Previous name-based codes stop working. A signed-in Scorekeeper can use **Replace code** to issue new ones. If no Scorekeeper can sign in, use the local terminal on the Spark computer to issue a replacement for an existing Scorekeeper.
+Upgrading keeps existing volunteer accounts, roles, unexpired sign-ins, and codes saved as hashes. Codes stored as plain text by older versions are retired during upgrade. A signed-in Scorekeeper can use **Replace code** to issue a code in the current format. If no Scorekeeper can sign in, use the local terminal on the Spark computer to issue a replacement for an existing Scorekeeper.
 
 ```sh
 spark recover access <event-id>
