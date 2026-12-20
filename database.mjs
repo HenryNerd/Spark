@@ -2,7 +2,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname } from 'node:path';
-import { applyMatchEdit, transitionError } from './src/event-state.mjs';
+import { activeScheduleBreak } from './src/schedule-state.mjs';
+import { isActiveField, applyMatchEdit, transitionError } from './src/event-state.mjs';
 import { validSponsors } from './src/sponsor-state.mjs';
 import { validAudienceBackground } from './src/image-state.mjs';
 import { validAudienceAccentColor } from './src/audience-state.mjs';
@@ -29,6 +30,7 @@ export function validState(state) {
   const records = items => Array.isArray(items) && items.every(record);
   return state?.schema === 3 && record(state.event) && typeof state.event.name === 'string'
     && record(state.audience) && validAudienceBackground(state.audience.backgroundImage) && validAudienceAccentColor(state.audience.accentColor)
+    && (state.event.nexusEnabled === undefined || typeof state.event.nexusEnabled === 'boolean')
     && record(state.sounds) && validSponsors(state.sponsors)
     && ['fields', 'teams', 'matches', 'awards'].every(key => records(state[key]))
     && (state.breaks === undefined || records(state.breaks));
@@ -169,6 +171,16 @@ export class EventDatabase {
         if (oldClientCompletion) throw new StateError('The server completes timed matches. Refresh this screen to get the latest timer.', 409);
         try { state = serverTimedState(current.state, state, now); }
         catch (error) { if (error instanceof RangeError) throw new StateError(error.message); throw error; }
+      }
+      // A result belongs to one explicit presentation. Never resume it after preemption.
+      if (state.audience.result !== undefined || state.audience.mode === 'results') {
+        const { result, ...audience } = state.audience;
+        const visible = audience.mode === 'results' && state.event.nexusEnabled === true
+          && process.env.SPARK_DISABLE_NEXUS !== '1' && !replaceEvent && !audience.scheduleView && !audience.awardsMode
+          && !state.fields.some(isActiveField) && !activeScheduleBreak(state, now)
+          && state.matches.some(match => match.id === result?.matchId && match.type === 'Robot Round'
+            && match.status === 'done' && match.teamA === result?.teamA && match.teamB === result?.teamB);
+        if (!visible) state = { ...state, audience: { ...audience, mode: audience.mode === 'results' ? 'blank' : audience.mode } };
       }
       const error = transitionError(replaceEvent ? null : current.state, state);
       if (error) throw new StateError(error, 409);

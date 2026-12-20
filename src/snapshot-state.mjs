@@ -33,6 +33,9 @@ export function createSnapshot(snapshot, role, display, now = Date.now()) {
   }));
   visible.sponsors = (state.sponsors || []).map(sponsor => pick(sponsor, ['id', 'name', 'tagline', 'image']));
   const mode = audienceDisplayMode(state, state.fields.find(isActiveField), activeScheduleBreak(state, now));
+  if (display === 'audience' && mode === 'results' && state.audience.result) {
+    visible.audience.result = pick(state.audience.result, ['matchId', 'teamA', 'teamB', 'scoreA', 'scoreB', 'roundA', 'roundB', 'highScoreA', 'highScoreB']);
+  }
   const presentation = awardPresentation(state.audience);
   if (display !== 'field' && mode === 'awards' && presentation !== 'hidden') {
     visible.audience.awardPresentation = presentation;

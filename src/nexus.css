@@ -1,0 +1,264 @@
+.nexus-form {
+  display: grid;
+  gap: 8px;
+}
+.nexus-form > .button {
+  justify-self: start;
+}
+.nexus-form textarea {
+  width: 100%;
+  resize: vertical;
+  border: 1px solid #d7e0d9;
+  border-radius: 8px;
+  background: #f8faf9;
+  padding: 8px 10px;
+  font: inherit;
+}
+.nexus-status {
+  color: #65736b;
+  font-size: .875rem;
+  margin: 8px 0;
+}
+.nexus-event {
+  display: block;
+  overflow-wrap: anywhere;
+  margin-top: 4px;
+}
+.nexus-details {
+  margin-top: 12px;
+}
+.nexus-details > summary, .nexus-leaderboard-link {
+  cursor: pointer;
+  color: #254c3c;
+  font-size: .875rem;
+  font-weight: 600;
+}
+.nexus-details > form {
+  margin-top: 10px;
+}
+.nexus-queue {
+  padding: 14px;
+}
+
+.nexus-actions, .nexus-queue > .panel-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.nexus-queue .form-label, .nexus-settings .form-label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.nexus-queue select, .nexus-settings input {
+  width: 100%;
+  min-width: 0;
+}
+.nexus-queue .nexus-result-teams {
+  grid-template-columns: 1fr;
+}
+.nexus-queue > .nexus-actions {
+  margin-top: 12px;
+}
+.nexus-on-air {
+  color: #166c51;
+  font-weight: 650;
+  font-size: .875rem;
+  margin: 8px 0 0;
+}
+.nexus-round-form {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(145px, 100%), 1fr));
+  gap: 8px;
+}
+.nexus-round-form > .button {
+  justify-self: start;
+  grid-column: 1 / -1;
+}
+.nexus-result-teams {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+}
+.nexus-result-team {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}
+.nexus-result-identity {
+  display: grid;
+  min-width: 0;
+}
+.nexus-result-identity > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.nexus-result-team > strong {
+  font-family: 'DM Mono', monospace;
+  font-variant-numeric: tabular-nums;
+}
+.nexus-queue-preview {
+  margin-top: 8px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+.nexus-queue-preview .nexus-result-team {
+  padding: 8px;
+  background: #edf7f2;
+  font-size: .875rem;
+}
+.nexus-queue-preview .nexus-result-identity > span {
+  color: #65736b;
+  font-size: .75rem;
+}
+.aud.aud-results {
+  container-type: size;
+  background: #09130f;
+}
+.aud-results .aud-top > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.aud-results .nexus-match-name {
+  margin-left: .55em;
+  color: #bdcac4;
+}
+.nexus-results-scene {
+  --left-field: color-mix(in srgb, var(--result-field) 36%, #09130f);
+  --right-field: color-mix(in srgb, var(--result-field) 20%, #09130f);
+  position: absolute;
+  inset: var(--event-bar-height) 0 0;
+}
+.nexus-matchup {
+  height: 100%;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: 100%;
+  overflow: hidden;
+}
+.nexus-side {
+  display: grid;
+  place-items: center;
+  grid-template-columns: minmax(0, 1fr);
+  background: var(--left-field);
+  --slide-from: translateX(-100%);
+}
+.nexus-side:last-child {
+  background: var(--right-field);
+  --slide-from: translateX(100%);
+}
+.nexus-matchup article {
+  width: 84%;
+  min-width: 0;
+  position: relative;
+  text-align: center;
+  border-radius: 1.6cqw;
+  background: #15211b;
+  box-shadow: 0 1cqh 3cqh #0004, inset 0 0 0 1px #ffffff12;
+}
+.nexus-high-score {
+  display: block;
+  background: #ffcb50;
+  color: #402600;
+  font-weight: 800;
+  line-height: 1.2;
+  padding: .42em .9em;
+  border-radius: .48em;
+}
+.nexus-matchup .nexus-high-score {
+  position: absolute;
+  bottom: calc(100% + 1.5cqh);
+  inset-inline: 0;
+  text-align: center;
+  white-space: nowrap;
+  font-size: min(2.1cqw, 3.8cqh);
+  box-shadow: 0 .5cqh 1.4cqh #0003;
+}
+.nexus-queue-preview .nexus-result-identity > .nexus-high-score {
+  color: #402600;
+  font-size: .7rem;
+  padding: .3em .4em;
+  margin-block: .3em;
+  white-space: normal;
+  width: fit-content;
+}
+.nexus-team-strip {
+  border-radius: 1.6cqw 1.6cqw 0 0;
+  display: grid;
+  align-content: center;
+  gap: .08em;
+  padding: 1.25cqh 1cqw;
+  min-height: 12cqh;
+  color: var(--result-ink);
+  background: var(--result-field);
+  font-size: min(3.65cqw, 6.4cqh);
+  line-height: 1.15;
+}
+.nexus-team-strip h3 {
+  margin: 0;
+  font-size: .63em;
+  letter-spacing: -.025em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.nexus-matchup strong {
+  display: block;
+  font-size: min(16cqw, 29cqh);
+  font-weight: 800;
+  color: #d5ffea;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.055em;
+  padding-right: .055em;
+  line-height: 1.23;
+}
+@container (aspect-ratio < 1) {
+  .nexus-matchup {
+    grid-template-columns: 100%;
+    grid-template-rows: 50% 50%;
+  }
+  .nexus-side { --slide-from: translateY(-100%); }
+  .nexus-side:last-child { --slide-from: translateY(100%); }
+  .nexus-team-strip {
+    font-size: min(6.5cqw, 4.7cqh);
+    padding: .9cqh 2cqw;
+    min-height: 10cqh;
+  }
+  .nexus-matchup .nexus-high-score {
+    bottom: calc(100% + .8cqh);
+    font-size: min(3.6cqw, 2.4cqh);
+  }
+  .nexus-matchup strong { font-size: min(29cqw, 16cqh); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .nexus-matchup { --slide-duration: .55s; }
+  .nexus-matchup .nexus-high-score > span {
+    display: inline-block;
+    transform-origin: 50% 52%;
+    animation: nexus-star-rock 1.3s ease-in-out infinite alternate;
+  }
+  .nexus-matchup .nexus-high-score > span:last-child { animation-direction: alternate-reverse; }
+  .nexus-side { animation: nexus-slide-in var(--slide-duration) cubic-bezier(.22, .72, .18, 1) backwards; }
+  .nexus-matchup .nexus-high-score { animation: nexus-record-in .25s calc(var(--slide-duration) + .2s) backwards; }
+  .nexus-matchup strong { animation: nexus-results-enter .32s var(--slide-duration) ease-out backwards; }
+}
+@keyframes nexus-star-rock {
+  from { transform: rotate(-10deg); }
+  to { transform: rotate(10deg); }
+}
+@keyframes nexus-record-in {
+  from { opacity: 0; transform: translateY(.4em); }
+}
+@keyframes nexus-slide-in {
+  from { transform: var(--slide-from); }
+  to { transform: none; }
+}
+@keyframes nexus-results-enter {
+  from { opacity: 0; transform: translateY(2cqh); }
+  to { opacity: 1; transform: translateY(0); }
+}

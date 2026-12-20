@@ -87,6 +87,7 @@ try {
   // npm includes the repository license automatically. Older archives may predate it.
   if (!providedArchive || files.includes('LICENSE')) expectedFiles.unshift('LICENSE');
   const manifest = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'));
+  if (!providedArchive || manifest.files.includes('nexus.mjs')) expectedFiles.push('nexus.mjs', 'nexus-results.mjs');
   if (manifest.files.includes('SETUP.md')) expectedFiles.push('SETUP.md');
   assert.deepEqual(files.sort(), expectedFiles.sort());
   assert.match((await spark(['--help'])).stdout, /Usage: spark/);

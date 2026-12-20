@@ -13,7 +13,7 @@ For a host migration, device setup, and a test match rehearsal, follow the [new 
 Install Node.js 22.13 or later. In macOS Terminal, Windows PowerShell, or Command Prompt, open the folder with the downloaded package and run:
 
 ```sh
-npm install -g ./spark-event-ops-1.2.1.tgz
+npm install -g "./spark-event-ops-1.3.1(Nexus-Stable).tgz"
 spark --help
 ```
 
@@ -166,6 +166,20 @@ Loading a second match keeps the current audience scene and leaves the new match
 Run `npm run start` for the database/API server, then `npm run dev` in another terminal. Vite proxies `/api` to the event server on port 4173. Run `npm test` for the event-rule and SQLite persistence checks, and `npm run build` for a production build.
 
 Run `npm pack` to build the downloadable CLI archive. Run `npm run test:package` on macOS and Windows to check a temporary global installation. You can pass an existing archive with `npm run test:package -- ./spark-event-ops-1.2.1.tgz`.
+
+## Show Robot Round scores from FLL Nexus
+
+Nexus score presentation is experimental and off by default for each event. As a Scorekeeper, open **Settings → Nexus results · Experimental → Enable Nexus score presentation**. The environment variable `SPARK_DISABLE_NEXUS=1` overrides the event setting. Set it before starting Spark to disable Nexus for that server.
+
+Connect the public Nexus leaderboard URL for your event. Use **Open leaderboard** to verify the event, team numbers, and published scores before presenting. Spark reads the public data used by the leaderboard and depends on its availability and data format. The server checks every 10 seconds and slows down after errors. Live scores become stale after 30 seconds without a successful refresh or immediately on a fetch error. The last complete scores remain in the desk for reference. Refresh or import current scores before revealing.
+
+For offline use, open **Paste scores offline** and paste tab-separated spreadsheet rows (TSV) with a **Team** column and columns such as **Round 1** and **Round 2**. Check that the table comes from the current event and leave unpublished cells empty. Importing replaces the local scores and stops live updates. Use **Disconnect** or **Clear pasted scores** to clear the source. The source, cached scores, and saved round assignments live in the event database. Portable exports omit them. Keep the leaderboard URL, a current TSV and a record of manual round assignments separately. A copied or restored database receives a new event generation, so its old Nexus cache and round assignments may be inaccessible. Reconnect or paste scores and confirm rounds again after recovery.
+
+In **Match control → Results queue**, select a completed Robot Round. Spark suggests attempts from schedule order. Under **Confirm Nexus rounds**, manually choose the actual round for each team and click **Confirm both rounds**. Verify the teams and scores in the desk preview before choosing **Reveal scores**. An active match or break takes priority over scores. The audience and broadcast windows show the scoreboard, while field displays keep showing field status.
+
+The amber **Event High Score** badge marks the first scheduled match to reach the highest published score across all teams and rounds. Both sides can share it. If Spark cannot place a tied attempt in the schedule, it withholds the badge.
+
+If scores change while on air, verify the new values and choose **Reveal corrected scores**. Use **Hide results** or select another audience source to take the scoreboard off air. On restart, Spark clears the on-air result. Select and reveal the score again when you are ready to show it.
 
 ### Volunteer access
 

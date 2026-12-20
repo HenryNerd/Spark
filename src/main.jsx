@@ -23,6 +23,7 @@ import { useMatchAudio } from './use-match-audio.jsx';
 import { matchDuration, matchSecondsRemaining, secondsRemaining, validMatchDuration } from './timing-state.mjs';
 import { SponsorsPage, SponsorSlideshow } from './sponsors.jsx';
 import { CompanionSettings } from './companion-settings.jsx';
+import { NexusBoundary, NexusSettings, NexusResultsQueue, NexusResultsScene } from './nexus.jsx';
 import { EventFiles } from './event-files.jsx';
 import { AudienceThemeSettings } from './audience-background.jsx';
 import { eventLogoPath, eventLogoTypes, validAudienceBackground } from './image-state.mjs';
@@ -364,7 +365,7 @@ function App({ user, logout, refreshAuth }) {
     </aside>
     <main className="main-area">
       <header className="topbar"><div className="breadcrumb"><span>{data.event.name}</span><Icon name="chevron" size={14} /><b>{title}</b></div><div className="top-actions"><span className="date-pill"><span className="tiny-dot" /> Event day · {data.event.date}</span><button className="button button-muted" onClick={() => openDisplay('audience')}><Icon name="monitor" size={16} /> Audience display</button>{!readOnly && <span className="button button-primary top-save" role="status"><Icon name="check" size={15} /> {saving ? 'Saving…' : 'Saved to database'}</span>}</div></header>
-      <ReadOnly.Provider value={readOnly}><fieldset className="event-controls" disabled={!online}><div className="content-wrap">{page === 'control' && <ControlPage data={data} save={save} now={now} driftMs={clock.driftMs} online={online} setModal={setModal} openDisplay={openDisplay} go={go} resumeSetup={resumeSetup} />}{page === 'announcer' && <AnnouncerPage key={generation} data={data} saveReadiness={saveReadiness} now={now} />}{page === 'schedule' && <SchedulePage data={data} save={save} now={now} setModal={setModal} />}{page === 'teams' && <TeamsPage data={data} save={save} setModal={setModal} />}{page === 'awards' && <AwardsPage data={data} save={save} setModal={setModal} />}{page === 'sponsors' && !readOnly && <SponsorsPage data={data} save={save} Button={Button} PageHeading={PageHeading} />}{page === 'setup' && <SetupPage key={generation} data={data} save={save} saveConfirmed={saveConfirmed} saveEventFile={saveEventFile} saving={saving} resumeSetup={resumeSetup} setModal={setModal} />}{page === 'volunteers' && !readOnly && <VolunteersPage currentUserId={user.id} refreshAuth={refreshAuth} />}</div></fieldset></ReadOnly.Provider>
+      <ReadOnly.Provider value={readOnly}><fieldset className="event-controls" disabled={!online}><div className="content-wrap">{page === 'control' && <ControlPage key={generation} data={data} save={save} saving={saving} saveConfirmed={saveConfirmed} now={now} driftMs={clock.driftMs} online={online} setModal={setModal} openDisplay={openDisplay} go={go} resumeSetup={resumeSetup} />}{page === 'announcer' && <AnnouncerPage key={generation} data={data} saveReadiness={saveReadiness} now={now} />}{page === 'schedule' && <SchedulePage data={data} save={save} now={now} setModal={setModal} />}{page === 'teams' && <TeamsPage data={data} save={save} setModal={setModal} />}{page === 'awards' && <AwardsPage data={data} save={save} setModal={setModal} />}{page === 'sponsors' && !readOnly && <SponsorsPage data={data} save={save} Button={Button} PageHeading={PageHeading} />}{page === 'setup' && <SetupPage key={generation} data={data} save={save} saveConfirmed={saveConfirmed} saveEventFile={saveEventFile} saving={saving} online={online} resumeSetup={resumeSetup} setModal={setModal} />}{page === 'volunteers' && !readOnly && <VolunteersPage currentUserId={user.id} refreshAuth={refreshAuth} />}</div></fieldset></ReadOnly.Provider>
     </main>
     {modal === 'setup-awards' ? <AwardSetup key={generation} awards={data.awards} online={online} saveConfirmed={saveConfirmed} close={() => setModal(null)} /> : modal && <Modal key={generation} type={modal} data={data} now={now} save={save} saveConfirmed={saveConfirmed} saveMatchEdit={saveMatchEdit} close={() => setModal(null)} setModal={setModal} openDisplay={openDisplay} />}
   </div>;
@@ -770,7 +771,7 @@ function MatchController({ user, logout, data, save, now, online, saving, notice
   </main>;
 }
 
-function ControlPage({ data, save, now, driftMs, online, setModal, openDisplay, go, resumeSetup }) {
+function ControlPage({ data, save, saving, saveConfirmed, now, driftMs, online, setModal, openDisplay, go, resumeSetup }) {
   const timingErrorLimit = data.event.timeErrorLimit ?? freshEvent().event.timeErrorLimit;
   const connectedDisplays = useConnectedDisplays() ?? [];
   const running = data.fields.filter(f => f.status === 'running' || f.status === 'countdown').length;
@@ -831,7 +832,10 @@ function ControlPage({ data, save, now, driftMs, online, setModal, openDisplay, 
     <div className="control-matches-column"><section className="section-block"><div className="section-head"><div><h2>Fields <span className="live-count"><i /> LIVE</span></h2><p>Field timers update across all connected screens.</p></div><div className="inline-actions"><Button tone="muted" onClick={() => actionAll('running')} disabled={!ready || !!activeField}><Icon name="play" size={14} /> Start next ready</Button><Button tone="muted" onClick={() => actionAll('ready')} disabled={!running}><Icon name="stop" size={14} /> Stop all</Button></div></div>
     <div className="field-grid">{data.fields.map(field => { const match = matchById(data, field.currentMatch); const isReady = field.status === 'ready' && match?.status === 'ready'; const isCurrent = data.audience.currentFieldId === field.id; const cardStatus = !match ? 'empty' : field.status === 'ready' && match.status === 'loaded' ? 'loaded' : field.status; return <article key={field.id} className={`field-card field-card-${cardStatus} ${!connectedDisplays.includes(field.id) ? 'field-no-display' : ''}`}><div className="field-card-head"><div className="field-name"><span className="field-color" style={{ background: field.color }} />{field.name}<Status status={cardStatus} />{!connectedDisplays.includes(field.id) && <span className="no-display-warning"><Icon name="alert" size={14} />No Display Connected</span>}{data.event.announcerOK && match && match.type !== 'Test Match' && (isReady || isCurrent && ['loaded', 'next', 'current', 'stopped'].includes(field.status) && ['loaded', 'next', 'current', 'stopped'].includes(match.status)) && !match.announcerReady && <span className="no-display-warning announcer-field-status" role="status"><Icon name="alert" size={14} />Announcer Not Ready</span>}</div><button className="icon-button" aria-label="Field actions" onClick={() => setModal(`field:${field.id}`)}><Icon name="more" size={17} /></button></div>{match ? <><div className={`match-label ${match.type === 'Test Match' ? 'test-match-label' : ''}`}>{match.name}{match.type === 'Test Match' && <span className="test-match-badge">Test Match</span>}</div><MatchTeams data={data} match={match} /><div className="field-card-bottom"><FieldTimer field={field} match={match} data={data} now={now} /><div className="field-buttons">{match.type === 'Non Break Item' ? <><Button tone="ready" onClick={() => save(previous => onDeckScheduleItem(previous, match.id))}>On Deck</Button><Button tone="danger-soft" className="item-dismiss-button" onClick={() => save(previous => dismissScheduleItem(previous, match.id))}>Dismiss</Button></> : <>{field.status === 'running' || field.status === 'countdown' ? <Button tone="danger-soft" icon="stop" onClick={() => save(previous => abortMatch(previous, field.id))}>Stop match</Button> : isReady ? <><Button tone="primary" icon="play" disabled={!!activeField} title={activeField ? `Stop the match on ${activeField.name} first` : matchBreakBlocker(data) || undefined} onClick={() => requestMatchAction(data, save, field.id, 'start')}>Start match</Button><Button tone="danger-soft" className="unready-button" onClick={() => save(previous => unreadyMatch(previous, field.id))}>Un-Ready</Button></> : isCurrent ? <Button tone="primary" onClick={() => requestMatchAction(data, save, field.id, 'ready')}>Ready</Button> : null}{!isReady && !isActiveField(field) && <><MatchVisibilityControl data={data} field={field} match={match} save={save} /><button className="button button-quiet" disabled={isActiveField(field)} title={isActiveField(field) ? "Stop the match before unloading" : undefined} onClick={() => save(previous => discardMatch(previous, field.id))}>{field.status === 'stopped' ? 'Discard' : 'Unload'}</button></>}</>}</div></div></> : <div className="empty-field"><div className="empty-field-icon">＋</div><div><b>Nothing loaded yet</b><span>Prepare this field for the next match.</span></div><Button tone="ready" onClick={() => setModal(`load:${field.id}`)}>Load match</Button></div>}</article>; })}</div>
     </section><section className="panel upcoming-panel"><div className="panel-heading"><div><h2>Up next</h2><p>Matches and breaks in the schedule</p></div><button className="text-button" onClick={() => go('schedule')}>Full schedule <Icon name="arrow" size={14} /></button></div>{upcoming.length ? upcoming.map(renderUpcoming) : <div className="clean-empty">Everything is loaded. Add the next matches from Schedule.</div>}</section></div>
-    <div className="lower-grid"><aside className="display-controls-rail"><section className="panel audience-panel"><div className="panel-heading"><div><h2>Audience display</h2><p>What the room sees right now</p></div><span className="display-ready"><i /> READY</span></div><AudienceScreen data={data} now={now} online={online} preview /><p className="audience-follow-note">{displayMode === 'sponsors' ? 'Sponsor images, names, and taglines scroll automatically in a loop.' : displayMode === 'schedule' ? 'Showing the next seven items with the active event timer.' : displayMode === 'countdown' ? (countdown ? `Showing the countdown for ${countdown.name}.` : 'Start a countdown from Up next to show it here.') : activeField ? `Following ${activeField.name}. Stop this match to start another field.` : activeBreak ? `${activeBreak.title} ends in ${fmt(breakSecondsRemaining(activeBreak, now, data.event))}.` : "Select Up Next to choose the match shown on the audience display."}</p><AudienceSourceSwitcher data={data} save={save} displayMode={displayMode} displayMatch={displayMatch} activeField={activeField} activeBreak={activeBreak} /><Button tone="muted" icon="monitor" className="open-display-button" onClick={() => openDisplay('audience')}>Open audience window with sound <Icon name="arrow" size={14} /></Button><Button tone="muted" className="open-display-button" onClick={() => openDisplay('audience', { audio: '0' })}>Open silent broadcast window</Button></section>{data.fields.some(field => field.mode === 'awards') && <section className="control-awards"><div className="section-head"><div><h2>Awards mode</h2><p>All field screens are showing awards.</p></div><Button tone="muted" onClick={() => save(p => ({ ...p, fields: p.fields.map(f => ({ ...f, mode: 'matches' })), audience: { ...p.audience, awardsMode: false, mode: 'blank', awardPresentation: 'hidden' } }))}>Return to matches</Button></div><AwardPresenter data={data} save={save} /></section>}</aside></div>
+    <div className="lower-grid"><aside className="display-controls-rail"><section className="panel audience-panel"><div className="panel-heading"><div><h2>Audience display</h2><p>What the room sees right now</p></div><span className="display-ready"><i /> READY</span></div><AudienceScreen data={data} now={now} online={online} preview /><p className="audience-follow-note">{displayMode === 'results' ? 'Showing the revealed match scores.' : displayMode === 'sponsors' ? 'Sponsor images, names, and taglines scroll automatically in a loop.' : displayMode === 'schedule' ? 'Showing the next seven items with the active event timer.' : displayMode === 'countdown' ? (countdown ? `Showing the countdown for ${countdown.name}.` : 'Start a countdown from Up next to show it here.') : activeField ? `Following ${activeField.name}. Stop this match to start another field.` : activeBreak ? `${activeBreak.title} ends in ${fmt(breakSecondsRemaining(activeBreak, now, data.event))}.` : "Select Up Next to choose the match shown on the audience display."}</p><AudienceSourceSwitcher data={data} save={save} displayMode={displayMode} displayMatch={displayMatch} activeField={activeField} activeBreak={activeBreak} /><Button tone="muted" icon="monitor" className="open-display-button" onClick={() => openDisplay('audience')}>Open audience window with sound <Icon name="arrow" size={14} /></Button><Button tone="muted" className="open-display-button" onClick={() => openDisplay('audience', { audio: '0' })}>Open silent broadcast window</Button></section>
+      {data.event.nexusEnabled === true && <NexusBoundary><NexusResultsQueue Button={Button} data={data} online={online} saving={saving} saveConfirmed={saveConfirmed}
+        activeField={activeField} activeBreak={activeBreak} displayMode={displayMode} openSettings={() => go('setup')} /></NexusBoundary>}
+      {data.fields.some(field => field.mode === 'awards') && <section className="control-awards"><div className="section-head"><div><h2>Awards mode</h2><p>All field screens are showing awards.</p></div><Button tone="muted" onClick={() => save(p => ({ ...p, fields: p.fields.map(f => ({ ...f, mode: 'matches' })), audience: { ...p.audience, awardsMode: false, mode: 'blank', awardPresentation: 'hidden' } }))}>Return to matches</Button></div><AwardPresenter data={data} save={save} /></section>}</aside></div>
   </>;
 }
 
@@ -1399,7 +1403,7 @@ function EventLogoUpload({ label, hint, image, onChange }) {
   </div>;
 }
 
-function SetupPage({ data, save, saveConfirmed, saveEventFile, saving, resumeSetup, setModal }) {
+function SetupPage({ data, save, saveConfirmed, saveEventFile, saving, online, resumeSetup, setModal }) {
   const [soundError, setSoundError] = useState('');
   const [uploadingSound, setUploadingSound] = useState('');
   const [saved, setSaved] = useState(false);
@@ -1426,6 +1430,11 @@ function SetupPage({ data, save, saveConfirmed, saveEventFile, saving, resumeSet
           </div>)}
         </section>
         <CompanionSettings Button={Button} />
+        <NexusBoundary key={String(!!data.event.nexusEnabled)}><NexusSettings Button={Button} online={online}
+          enabled={data.event.nexusEnabled === true} saving={saving}
+          onToggle={enabled => saveConfirmed(previous => ({
+            ...previous, event: { ...previous.event, nexusEnabled: enabled }
+          }))} /></NexusBoundary>
         <section className="panel setup-panel" aria-labelledby="event-settings-heading">
           <div className="panel-heading"><h2 id="event-settings-heading">Event Settings</h2></div>
           <div className="form-grid">
@@ -2364,7 +2373,7 @@ function AudienceScreen({ data, now, online, preview = false }) {
   const activeField = data.fields.find(isActiveField);
   const activeBreak = activeScheduleBreak(data, now);
   const target = audienceDisplayMode(data, activeField, activeBreak);
-  const displayTitle = { schedule: 'Schedule', live: 'Live match', prematch: 'Pre-match', break: 'Break', awards: 'Awards', sponsors: 'Sponsors', blank: 'Blank', countdown: 'Countdown' }[target] || 'Display';
+  const displayTitle = { schedule: 'Schedule', live: 'Live match', prematch: 'Pre-match', break: 'Break', awards: 'Awards', sponsors: 'Sponsors', results: 'Results', blank: 'Blank', countdown: 'Countdown' }[target] || 'Display';
   usePageTitle(preview ? null : `Audience · ${displayTitle}`, data.event.name);
   // Keep the outgoing view mounted through its exit.
   const [mode, setMode] = useState(target);
@@ -2431,19 +2440,27 @@ function AudienceScreen({ data, now, online, preview = false }) {
   const { backgroundImage, accentColor } = data.audience;
   const customBackground = (opaque || fullScreen) && backgroundImage && validAudienceBackground(backgroundImage);
   const customAccent = accentColor && validAudienceAccentColor(accentColor);
+  const resultName = mode === 'results' && matchById(data, data.audience.result?.matchId)?.name;
+  const showEventName = mode === 'results' || mode === 'break' || (eventItem && mode === 'blank');
+  // A disconnected broadcast must not leave stale scores or operator UI on air.
+  if (!preview && !online) return <div className="aud aud-blank" style={{ background: data.event.chroma }} />;
   const frame = children => {
     const screen = (
     <div className={`aud aud-${mode}${screenExiting ? ` aud-${mode}-exiting` : ''}${customBackground ? ' aud-custom-background' : ''}${customAccent ? ' aud-custom-accent' : ''}`}
-      style={{ '--chroma': data.event.chroma, '--screen-exit-duration': `${screenExitMs}ms`,
+      style={{ '--chroma': data.event.chroma, '--event-bar-height': `${(mode === 'results' ? 39 : 34) * stage.scale}px`, '--screen-exit-duration': `${screenExitMs}ms`,
         '--audience-accent': customAccent ? accentColor : undefined,
         ...(mode === 'awards' && customAccent ? awardsAccentStyles(accentColor) : {}),
         ...(customBackground ? { '--audience-background': `url("${backgroundImage}")`, '--stage-top-overscan': `${stage.top / stage.scale}px` } : {}) }}>
-      <DisplayConnectionError online={online} />
-      {!fullScreen && mode !== 'countdown' && (mode === 'break' || (bar.mounted && !opaque && mode !== 'break') || (eventItem && mode === 'blank')) && <div className={`aud-top ${mode === 'break' || eventItem && mode === 'blank' ? 'is-shown' : bar.cls}`} style={{ height: 34 * stage.scale, padding: `0 ${28 * stage.scale}px`, fontSize: 12 * stage.scale }}>{data.event.name}</div>}
+      {preview && <DisplayConnectionError online={online} />}
+      {(showEventName || (bar.mounted && !fullScreen && !opaque && mode !== 'countdown')) &&
+        <div className={`aud-top ${showEventName ? 'is-shown' : bar.cls}`} style={{ height: 'var(--event-bar-height)', padding: `0 ${28 * stage.scale}px`, fontSize: 12 * stage.scale }}>
+          {resultName ? <><span>{data.event.name}</span><span className="nexus-match-name">| {resultName}</span></> : data.event.name}
+        </div>}
+      {mode === 'results' ? children :
       <div className="aud-stage" style={{ left: stage.left, transform: `scale(${stage.scale})`, '--stage-overscan': `${stage.left / stage.scale}px`, '--field': color, '--field-ink': ink }}>
         {children}{liveLayer}
         {lowerThirdItem && <AudienceEventItem item={lowerThirdItem} now={now} event={data.event} onDeckName={mode === 'countdown' ? null : onDeckName} />}
-      </div>
+      </div>}
     </div>
     );
     return preview ? <div className="audience-monitor" ref={previewRef} role="region" aria-label="Audience display preview">{screen}</div> : screen;
@@ -2496,6 +2513,12 @@ function AudienceScreen({ data, now, online, preview = false }) {
       <div className="live-break-timer"><small>ENDS IN</small><strong role="timer">{activeBreak ? fmt(breakSecondsRemaining(activeBreak, now, data.event)) : '--:--'}</strong></div>
     </div>
   );
+
+  if (mode === 'results') {
+    if (target !== 'results' || !data.audience.result) return frame(null);
+    const result = data.audience.result;
+    return frame(<NexusBoundary silent><NexusResultsScene inkOn={inkOn} key={JSON.stringify([result.matchId, result.scoreA, result.scoreB])} data={data} result={result} /></NexusBoundary>);
+  }
 
   if (mode === 'awards') {
     const presentation = awardPresentation(data.audience);
