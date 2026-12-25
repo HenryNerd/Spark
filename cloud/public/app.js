@@ -1,6 +1,10 @@
 const app = document.querySelector('#app');
 const currentUrl = new URL(location.href);
-const linkedEvent = currentUrl.pathname.match(/^\/event\/([a-zA-Z0-9_-]+)\/?$/)?.[1] || currentUrl.searchParams.get('event');
+const eventFromLocation = () => {
+  const locationUrl = new URL(location.href);
+  return locationUrl.pathname.match(/^\/event\/([a-zA-Z0-9_-]+)\/?$/)?.[1] || locationUrl.searchParams.get('event');
+};
+let linkedEvent = eventFromLocation();
 let inviteToken = new URLSearchParams(currentUrl.hash.slice(1)).get('invite');
 if (inviteToken) history.replaceState(null, '', currentUrl.pathname + currentUrl.search);
 
@@ -26,9 +30,14 @@ const icons = {
   check: ['m5 12 4 4L19 6'],
   plus: ['M5 12h14m-7-7v14']
 };
-const noEvent = 'This link does not match the event hosted here. Ask your organizer for the event link.';
+const noEvent = 'Ask the organizer for an invitation or choose an event you already have access to.';
 let user = null;
+let events = [];
+let selectedEventId = null;
 let eventView = null;
+let selectionError = '';
+let selectionPending = false;
+let selectionUnavailable = false;
 let access = null;
 let page = 'schedule';
 let message = '';
@@ -124,14 +133,36 @@ async function api(path, { method = 'GET', data } = {}) {
 }
 
 const organizer = () => user?.role === 'organizer';
-const canQueue = () => ['queuer', 'queueLead'].includes(user?.role);
-const canManageAccess = () => organizer() || ['scorekeeper', 'queueLead'].includes(user?.role);
-const isDraft = () => organizer() && eventView?.phase === 'draft';
-const validLink = () => !linkedEvent || linkedEvent === eventView?.eventId;
+const eventRole = () => eventView?.role || events.find(event => event.eventId === selectedEventId)?.role;
+const canQueue = () => ['queuer', 'queueLead'].includes(eventRole());
+const canManageAccess = () => !!eventView && ['organizer', 'scorekeeper', 'queueLead'].includes(eventRole());
+const isDraft = () => eventRole() === 'organizer' && eventView?.phase === 'draft';
+
+function eventApi(path, options) {
+  if (!selectedEventId) throw new Error('Choose an event first.');
+  return api('/events/' + encodeURIComponent(selectedEventId) + path, options);
+}
 
 function latestEvent(next) {
   eventView = next;
+  const summary = {
+    eventId: next.eventId,
+    name: next.plan.event.name,
+    date: next.plan.event.date,
+    phase: next.phase,
+    role: next.role ?? eventRole()
+  };
+  const exists = events.some(event => event.eventId === next.eventId);
+  events = exists ? events.map(event => event.eventId === next.eventId ? summary : event) : [...events, summary];
   if (next.phase === 'live') setupCode = null;
+}
+
+function setEventLocation(id, mode) {
+  linkedEvent = id;
+  const path = id ? '/event/' + encodeURIComponent(id) : '/';
+  if (location.pathname === path && !location.search) return;
+  if (mode === 'push') history.pushState(null, '', path);
+  else history.replaceState(null, '', path);
 }
 
 function timeLabel(ms) {
@@ -172,6 +203,11 @@ function showFailure(error, display) {
 
 function clearSession() {
   user = null;
+  events = [];
+  selectedEventId = null;
+  selectionPending = false;
+  selectionError = '';
+  selectionUnavailable = false;
   eventView = null;
   access = null;
   setupCode = null;
@@ -184,7 +220,7 @@ function clearSession() {
 
 function showLogin() {
   const accepting = Boolean(inviteToken);
-  const passwordAttrs = accepting ? { minLength: 12, autoComplete: 'new-password' } : { autoComplete: 'current-password' };
+  const passwordAttrs = { minLength: accepting ? 12 : null, autoComplete: 'current-password' };
   const form = node('form', { className: 'form-stack', onsubmit: async event => {
     event.preventDefault();
     const submit = form.querySelector('button[type="submit"]');
@@ -199,6 +235,7 @@ function showLogin() {
         email: data.get('email'), password: data.get('password')
       } });
       inviteToken = null;
+      if (accepting && result.eventId) setEventLocation(result.eventId, 'replace');
       await openSession(result.user);
     } catch (error) {
       setMessage(error.message, true);
@@ -208,13 +245,13 @@ function showLogin() {
   } },
   accepting ? null : field('Email address', 'email', '', { type: 'email', required: true, maxLength: 254, autoComplete: 'username' }),
   field('Password', 'password', '', { type: 'password', required: true, maxLength: 256, ...passwordAttrs }),
-  accepting ? node('p', { className: 'hint' }, 'Choose a password of at least 12 characters.') : null,
+  accepting ? node('p', { className: 'hint' }, 'Use your existing Spark Cloud password, or choose one of at least 12 characters if this is your first event.') : null,
   button(accepting ? 'Accept invitation' : 'Sign in', null, { type: 'submit', variant: 'primary' }));
   app.removeAttribute('aria-busy');
   app.replaceChildren(node('main', { className: 'login-page' },
     node('section', { className: 'panel login-card', 'aria-labelledby': 'login-title' }, brand(),
       node('div', {}, node('h1', { id: 'login-title' }, accepting ? 'Volunteer invitation' : 'Volunteer sign in'),
-        node('p', { className: 'hint' }, accepting ? 'Set up your individual Spark Cloud account.' : 'Sign in to view your event and volunteer assignments.')),
+        node('p', { className: 'hint' }, accepting ? 'Accept access to this event with your individual Spark Cloud account.' : 'Sign in to view your event and volunteer assignments.')),
       notice(), form, accepting ? button('Back to sign in', () => {
         inviteToken = null;
         setMessage('');
@@ -246,17 +283,92 @@ async function openSession(account) {
     showLogin();
     return;
   }
+  const epoch = ++requestEpoch;
   try {
-    latestEvent(await api('/event'));
-    page = isDraft() ? 'setup' : 'schedule';
-    render();
+    const catalog = await api('/events');
+    if (epoch !== requestEpoch) return;
+    events = catalog.events;
+    await selectEvent(linkedEvent || events[0]?.eventId || null, 'replace');
   } catch (error) {
-    if (error.status === 401) {
-      clearSession();
-      setMessage('Your session ended. Sign in to continue.', true);
-      showLogin();
-    } else showFailure(error, () => openSession(user));
+    if (epoch !== requestEpoch) return;
+    if (error.status === 401) endSession();
+    else showFailure(error, () => openSession(user));
   }
+}
+
+function endSession() {
+  clearSession();
+  setMessage('Your session ended. Sign in to continue.', true);
+  showLogin();
+}
+
+async function selectEvent(id, historyMode = 'push') {
+  if (!user || inviteToken) return;
+  if (mutating) {
+    setEventLocation(selectedEventId, 'replace');
+    return;
+  }
+  const epoch = ++requestEpoch;
+  editingDialog?.close();
+  eventView = null;
+  access = null;
+  setupCode = null;
+  issuedInvite = null;
+  queueFilter = '';
+  cloudOffline = false;
+  selectionError = '';
+  selectionUnavailable = false;
+  selectedEventId = id;
+  selectionPending = !!id;
+  setEventLocation(id, historyMode);
+  setMessage('');
+  render();
+  if (!id) return;
+  if (!events.some(event => event.eventId === id)) {
+    selectionPending = false;
+    selectionUnavailable = true;
+    render();
+    return;
+  }
+
+  try {
+    const next = await eventApi('/event');
+    if (epoch !== requestEpoch) return;
+    latestEvent(next);
+    page = isDraft() ? 'setup' : 'schedule';
+  } catch (error) {
+    if (epoch !== requestEpoch) return;
+    if (error.status === 401) {
+      endSession();
+      return;
+    }
+    if ([403, 404].includes(error.status)) {
+      selectionUnavailable = true;
+      events = events.filter(event => event.eventId !== id);
+    } else selectionError = error.message;
+  } finally {
+    if (epoch === requestEpoch) {
+      selectionPending = false;
+      render();
+      if (historyMode === 'push') document.querySelector('h1')?.focus();
+    }
+  }
+}
+
+function createEvent() {
+  if (!organizer() || mutating || selectionPending) return;
+  openEditor('Create event', field('Event name', 'name', '', { required: true, maxLength: 160 }),
+    async ({ name }) => {
+      const result = await write(() => api('/events', { method: 'POST', data: { name: name.trim() } }));
+      events = [...events, {
+        eventId: result.eventId,
+        name: result.plan?.event?.name || result.name || name.trim(),
+        date: result.plan?.event?.date || result.date,
+        phase: result.phase,
+        role: 'organizer'
+      }];
+      await selectEvent(result.eventId);
+    }, null, { submitText: 'Create event', eventDraft: false });
 }
 
 function panelHeading(title, subtext, actions) {
@@ -283,32 +395,62 @@ function navigate(next) {
   if (page === 'volunteers') void loadAccess();
 }
 
+function eventPicker() {
+  const title = eventView?.plan.event.name || events.find(event => event.eventId === selectedEventId)?.name;
+  const selected = events.some(event => event.eventId === selectedEventId) ? selectedEventId : '';
+  const labels = events.map(event => [event.name, eventDateLabel(event.date)].filter(Boolean).join(' · '));
+  const counts = new Map();
+  for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+  const switcher = node('select', { 'aria-label': 'Switch event', onchange: event => {
+    const next = event.currentTarget.value;
+    if (mutating) {
+      event.currentTarget.value = selected;
+      setMessage('Wait for the current update to finish.');
+    } else if (next !== selectedEventId) void selectEvent(next);
+  } },
+    !selected ? node('option', { value: '' }, events.length ? 'Choose an event' : 'No events available') : null,
+    events.map((event, index) => {
+      const label = labels[index];
+      const suffix = counts.get(label) > 1 ? ' · ' + event.eventId.slice(0, 8) : '';
+      return node('option', { value: event.eventId }, label + suffix);
+    }));
+  switcher.value = selected;
+  return node('div', { className: 'event-picker' },
+    node('label', { className: 'event-switch' },
+      node('span', { className: 'event-avatar', 'aria-hidden': true }, title?.trim()?.[0]?.toUpperCase() || 'S'),
+      node('span', { className: 'event-switch-control' }, node('span', { 'aria-hidden': true }, 'Event'), switcher)),
+    organizer() ? button('New event', createEvent, { variant: 'quiet', size: 'small', iconName: 'plus', disabled: selectionPending }) : null);
+}
+
 function showSidebar() {
-  const eventName = eventPlan().event.name;
-  const destinations = ['schedule', 'teams',
+  const destinations = eventView ? ['schedule', 'teams',
     ...(canQueue() ? ['queuing'] : []),
-    ...(organizer() ? ['setup'] : []),
-    ...(canManageAccess() ? ['volunteers'] : [])];
-  return node('aside', { className: 'sidebar' }, brand(),
-    node('div', { className: 'event-switch' },
-      node('span', { className: 'event-avatar', 'aria-hidden': true }, eventName?.trim()?.[0]?.toUpperCase() || 'S'),
-      node('div', {}, node('b', {}, eventName), node('small', {}, 'Volunteer site'))),
-    node('nav', { className: 'nav-list', 'aria-label': 'Event pages' }, destinations.map(destination => {
+    ...(eventRole() === 'organizer' ? ['setup'] : []),
+    ...(canManageAccess() ? ['volunteers'] : [])] : [];
+  return node('aside', { className: 'sidebar' }, brand(), eventPicker(),
+    destinations.length ? node('nav', { className: 'nav-list', 'aria-label': 'Event pages' }, destinations.map(destination => {
       const [label, iconName] = menu[destination];
       return node('button', { className: 'nav-item', type: 'button', onclick: () => navigate(destination),
         'aria-current': page === destination ? 'page' : null }, icon(iconName), label);
-    })),
-    node('div', { className: 'user-card' }, node('b', {}, user.email), node('small', {}, roleLabels[user.role]),
+    })) : null,
+    node('div', { className: 'user-card' }, node('b', {}, user.email), node('small', {}, roleLabels[eventRole() || user.role]),
       button('Sign out', signOut, { size: 'small' })));
 }
 
 function render() {
   if (!user) return showLogin();
-  if (!eventView) return;
   app.removeAttribute('aria-busy');
-  if (!validLink()) {
-    app.replaceChildren(node('main', { className: 'login-page' }, node('section', { className: 'panel login-card' },
-      brand(), node('h1', {}, 'Event link unavailable'), node('p', {}, noEvent), notice(), button('Sign out', signOut))));
+  if (!eventView) {
+    const title = selectionPending ? 'Loading event…' : selectionUnavailable ? 'Event link unavailable'
+      : selectionError ? 'Could not load event' : events.length ? 'Choose an event' : 'No events available';
+    const guidance = selectionUnavailable ? noEvent : selectionError ||
+      (!selectionPending && !events.length && !organizer() ? 'Ask the organizer for an event invitation.' : '');
+    document.title = 'Events · Spark Cloud';
+    app.replaceChildren(node('div', { className: 'shell' }, showSidebar(),
+      node('main', { className: 'main' }, node('div', { className: 'content' },
+        node('div', { className: 'page-heading' }, node('h1', { tabIndex: -1 }, title)),
+        notice(), guidance ? node('p', { className: 'hint' }, guidance) : null,
+        selectionError ? button('Retry', () => selectEvent(selectedEventId, 'replace'), { variant: 'primary' }) : null))));
     return;
   }
   const event = eventPlan().event;
@@ -332,26 +474,35 @@ async function refreshEvent() {
   reading = true;
   const epoch = requestEpoch;
   try {
-    const next = await api('/event');
+    const next = await eventApi('/event');
     if (epoch !== requestEpoch) return;
     cloudOffline = false;
+    const roleChanged = next.role !== eventView.role;
     const phaseChanged = next.phase !== eventView.phase;
     const changed = phaseChanged || next.draftRevision !== eventView.draftRevision ||
       JSON.stringify(next.plan) !== JSON.stringify(eventView.plan) ||
       JSON.stringify(next.queue) !== JSON.stringify(eventView.queue);
     latestEvent(next);
-    if (phaseChanged && editingDialog && !isDraft()) {
+    if ((phaseChanged || roleChanged) && editingDialog?.hasAttribute('data-event-draft') && !isDraft()) {
       editingDialog.close();
-      setMessage('Handoff has started. Make any further edits in local Spark.');
+      setMessage(phaseChanged ? 'Handoff has started. Make any further edits in local Spark.' : 'Your access to this event has changed.');
     }
-    if (phaseChanged || (changed && !editingDialog && page !== 'volunteers')) render();
+    if (roleChanged) {
+      access = null;
+      issuedInvite = null;
+      if (eventRole() !== 'organizer') setupCode = null;
+      if ((page === 'setup' && eventRole() !== 'organizer') || (page === 'queuing' && !canQueue()) ||
+          (page === 'volunteers' && !canManageAccess())) page = 'schedule';
+    }
+    if (phaseChanged || roleChanged || (changed && !editingDialog && page !== 'volunteers')) render();
     else updateSync();
   } catch (error) {
     if (epoch !== requestEpoch) return;
-    if (error.status === 401) {
-      clearSession();
-      setMessage('Your session ended. Sign in to continue.', true);
-      showLogin();
+    if (error.status === 401) endSession();
+    else if ([403, 404].includes(error.status)) {
+      const id = selectedEventId;
+      events = events.filter(event => event.eventId !== id);
+      void selectEvent(id, 'replace');
     } else {
       cloudOffline = true;
       updateSync();
@@ -368,11 +519,7 @@ async function write(action) {
   try {
     return await action();
   } catch (error) {
-    if (error.status === 401) {
-      clearSession();
-      setMessage('Your session ended. Sign in to continue.', true);
-      showLogin();
-    }
+    if (error.status === 401) endSession();
     throw error;
   } finally {
     mutating = false;
@@ -467,10 +614,12 @@ function readonlySecret(label, text, hint) {
   const input = node('input', { value: text, readOnly: true, spellCheck: 'false', className: 'mono' });
   return node('div', { className: 'secret-box' }, node('div', { className: 'input-actions' },
     node('label', {}, label, input), button('Copy', async () => {
+      const eventId = selectedEventId;
       try {
         await navigator.clipboard.writeText(input.value);
-        setMessage(`${label} copied.`);
+        if (eventId === selectedEventId) setMessage(`${label} copied.`);
       } catch {
+        if (eventId !== selectedEventId) return;
         input.focus();
         input.select();
         setMessage('Copy the selected text.');
@@ -522,6 +671,7 @@ function setupPanel() {
 }
 
 function confirmAction(title, text) {
+  const id = selectedEventId;
   return new Promise(resolve => {
     const dialog = node('dialog', { 'aria-labelledby': 'confirm-title' });
     dialog.append(node('h2', { id: 'confirm-title' }, title), node('p', {}, text),
@@ -529,7 +679,7 @@ function confirmAction(title, text) {
         button('Cancel', () => dialog.close(), { autoFocus: true }),
         button(title, () => dialog.close('confirm'), { variant: 'danger' })));
     dialog.addEventListener('close', () => {
-      const confirmed = dialog.returnValue === 'confirm';
+      const confirmed = dialog.returnValue === 'confirm' && id === selectedEventId;
       dialog.remove();
       resolve(confirmed);
     }, { once: true });
@@ -538,10 +688,10 @@ function confirmAction(title, text) {
   });
 }
 
-function openEditor(title, fields, onSave, remove) {
-  const dialog = node('dialog', { 'aria-labelledby': 'editor-title' });
+function openEditor(title, fields, onSave, remove, { submitText = 'Save changes', eventDraft = true } = {}) {
+  const dialog = node('dialog', { 'aria-labelledby': 'editor-title', 'data-event-draft': eventDraft });
   const dialogNotice = node('p', { className: 'notice notice-error', role: 'status' });
-  const submit = button('Save changes', null, { type: 'submit', variant: 'primary' });
+  const submit = button(submitText, null, { type: 'submit', variant: 'primary' });
   const cancel = button('Cancel', () => dialog.close());
   const removeButton = remove ? button('Remove', async () => {
     if (!await confirmAction('Remove', remove.question)) return;
@@ -596,10 +746,10 @@ function draftWriter() {
     const plan = structuredClone(eventPlan());
     mutate(plan);
     await write(async () => {
-      try { latestEvent(await api('/event', { method: 'PUT', data: { plan, draftRevision } })); }
+      try { latestEvent(await eventApi('/event', { method: 'PUT', data: { plan, draftRevision } })); }
       catch (error) {
         if (error.status === 409) {
-          latestEvent(await api('/event'));
+          latestEvent(await eventApi('/event'));
           render();
           throw new Error('The event changed. Close this form and open it again.');
         }
@@ -757,7 +907,7 @@ async function issueSetupCode(event) {
   const control = event.currentTarget;
   control.disabled = true;
   try {
-    setupCode = await write(() => api('/setup-code', { method: 'POST', data: {} }));
+    setupCode = await write(() => eventApi('/setup-code', { method: 'POST', data: {} }));
     setMessage('Setup code issued.');
     render();
   } catch (error) {
@@ -773,9 +923,9 @@ async function cancelSetupCode(event) {
   control.disabled = true;
   try {
     await write(async () => {
-      await api('/setup-code', { method: 'DELETE' });
+      await eventApi('/setup-code', { method: 'DELETE' });
       setupCode = null;
-      latestEvent(await api('/event'));
+      latestEvent(await eventApi('/event'));
     });
     setMessage('Setup code canceled.');
     render();
@@ -845,7 +995,7 @@ async function setArrival(event, match, teamNumber, present) {
   const accessibleName = control.getAttribute('aria-label');
   control.disabled = true;
   try {
-    latestEvent(await write(() => api('/queue', { method: 'PUT', data: { matchId: match.id, teamNumber, present } })));
+    latestEvent(await write(() => eventApi('/queue', { method: 'PUT', data: { matchId: match.id, teamNumber, present } })));
     setMessage(present
       ? 'Team ' + teamNumber + ' marked present in Spark Cloud.'
       : 'Team ' + teamNumber + ' arrival cleared in Spark Cloud.');
@@ -864,7 +1014,7 @@ async function setArrival(event, match, teamNumber, present) {
 }
 
 function inviteRoles() {
-  switch (user.role) {
+  switch (eventRole()) {
     case 'organizer': return ['volunteer', 'scorekeeper', 'queueLead', 'queuer'];
     case 'scorekeeper': return ['queueLead', 'volunteer', 'queuer'];
     case 'queueLead': return ['queuer'];
@@ -872,7 +1022,7 @@ function inviteRoles() {
   }
 }
 function accessPanel() {
-  const role = user.role;
+  const role = eventRole();
   const roles = inviteRoles();
   const description = role === 'queueLead'
     ? 'Invite and manage the queuers on your crew.'
@@ -908,15 +1058,17 @@ function accessPanel() {
 }
 
 async function loadAccess() {
-  if (!canManageAccess() || !validLink()) return;
-  const actorId = user.id;
+  if (!canManageAccess()) return;
+  const epoch = requestEpoch;
   try {
-    const result = await api('/invites');
-    if (user?.id !== actorId) return;
+    const result = await eventApi('/invites');
+    if (epoch !== requestEpoch) return;
     access = result;
     if (page === 'volunteers') render();
   } catch (error) {
-    setMessage(error.message, true);
+    if (epoch !== requestEpoch) return;
+    if (error.status === 401) endSession();
+    else setMessage(error.message, true);
   }
 }
 
@@ -928,7 +1080,7 @@ async function issueInvite(event) {
   const details = Object.fromEntries(new FormData(form));
   submit.disabled = true;
   try {
-    issuedInvite = { ...await write(() => api('/invites', { method: 'POST', data: details })), email: details.email };
+    issuedInvite = { ...await write(() => eventApi('/invites', { method: 'POST', data: details })), email: details.email };
     setMessage('Invitation created.');
     if (page === 'volunteers') {
       render();
@@ -945,10 +1097,11 @@ async function revokeAccess(event, kind, entry) {
   const title = kind === 'invites' ? 'Cancel invitation' : 'Revoke access';
   const prompt = kind === 'invites' ? 'Cancel the invitation for' : 'Revoke Spark Cloud access for';
   const control = event.currentTarget;
-  if (!await confirmAction(title, prompt + ' ' + entry.email + '?')) return;
+  const eventId = selectedEventId;
+  if (!await confirmAction(title, prompt + ' ' + entry.email + '?') || eventId !== selectedEventId) return;
   control.disabled = true;
   try {
-    await write(() => api('/' + kind + '/' + encodeURIComponent(entry.id), { method: 'DELETE' }));
+    await write(() => eventApi('/' + kind + '/' + encodeURIComponent(entry.id), { method: 'DELETE' }));
     if (issuedInvite?.email.toLowerCase() === entry.email.toLowerCase()) issuedInvite = null;
     setMessage(kind === 'invites' ? 'Invitation canceled.' : 'Volunteer access revoked.');
     await loadAccess();
@@ -959,10 +1112,42 @@ async function revokeAccess(event, kind, entry) {
   }
 }
 
+async function refreshEventList() {
+  if (!user || inviteToken || mutating || selectionPending || document.visibilityState === 'hidden') return;
+  const epoch = requestEpoch;
+  try {
+    const result = await api('/events');
+    if (epoch !== requestEpoch || JSON.stringify(events) === JSON.stringify(result.events)) return;
+    events = result.events;
+    if (selectedEventId && !events.some(event => event.eventId === selectedEventId) && eventView) {
+      await selectEvent(selectedEventId, 'replace');
+      return;
+    }
+    if (selectionUnavailable && events.some(event => event.eventId === selectedEventId)) {
+      await selectEvent(selectedEventId, 'replace');
+      return;
+    }
+    const picker = document.querySelector('.event-picker');
+    if (picker?.contains(document.activeElement)) {
+      const select = picker.querySelector('select');
+      const updated = eventPicker().querySelector('select');
+      select.replaceChildren(...updated.options);
+      select.value = events.some(event => event.eventId === selectedEventId) ? selectedEventId : '';
+    } else picker?.replaceWith(eventPicker());
+  } catch (error) {
+    if (epoch === requestEpoch && error.status === 401) endSession();
+  }
+}
+
 async function initialize() {
   try { await openSession((await api('/session')).user); }
   catch (error) { showFailure(error, initialize); }
 }
 void initialize();
 setInterval(refreshEvent, 8000);
+setInterval(refreshEventList, 30000);
 document.addEventListener('visibilitychange', refreshEvent);
+window.addEventListener('popstate', () => {
+  linkedEvent = eventFromLocation();
+  if (user && !inviteToken) void selectEvent(linkedEvent || events[0]?.eventId || null, 'replace');
+});

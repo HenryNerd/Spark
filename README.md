@@ -201,7 +201,7 @@ Use `--volunteer <id>` if recovery lists multiple Scorekeepers. With `SPARK_DB_P
 
 ## Spark Cloud
 
-Spark Cloud is an optional, volunteer-only companion to the local event server. Each organization can host one instance for one event. The cloud site serves volunteer browsers directly. The venue server connects out to sync, so it does not need a public address or an open inbound port.
+Spark Cloud is an optional, volunteer-only companion to the local event server. Each organization can host one instance for multiple events and switch between them on the cloud site. The cloud site serves volunteer browsers directly. The venue server connects out to sync, so it does not need a public address or an open inbound port.
 
 ### Host Spark Cloud
 
@@ -222,7 +222,7 @@ You can build a container from the repository root with `docker build -f cloud/D
 
 ### Prepare and hand off an event
 
-1. Sign in to Spark Cloud as the organizer. Add the event details, fields, teams, and schedule. Invite volunteers individually and share the signed-in event link.
+1. Sign in to Spark Cloud as the organizer. Open the event switcher and choose **New event**, or select an existing draft. Add the event details, fields, teams, and schedule. Invite volunteers individually and share the signed-in event link.
 2. Generate a setup code and give it to the scorekeeper privately. The setup code connects a venue server. Volunteer invites and the event link serve different purposes.
 3. On the venue server, start a new, empty Spark event. Sign in as Scorekeeper. In **Event setup** or **Settings → Spark Cloud**, enter the cloud site's HTTPS address and the setup code, then select **Download event**.
 4. Check the roster, fields, and schedule on the desk. In **Settings → Spark Cloud**, verify that sync reports **Synced**. Continue editing event data in local Spark after handoff. The cloud remains available for volunteer access management and check-ins.
@@ -231,8 +231,10 @@ Cloud sync publishes event details, fields, team numbers and names, and the sche
 
 ### Volunteer roles and connection status
 
-Invite a scorekeeper to the cloud site so they can give a lead queuer access. Cloud sign-ins are separate from venue accounts. The cloud scorekeeper can manage volunteer access and view the event. Lead queuers can invite only queue volunteers for the event. Queue volunteers can confirm team arrivals for a scheduled match. The **Queue check-ins** panel on the local Match control desk shows received confirmations. A confirmation does not load, ready, or start a match.
+Invite a scorekeeper to the selected event so they can give a lead queuer access. An account can join more than one event and can have a different role in each. Volunteers can switch between events they were invited to. Removing someone from one event leaves their other event access in place. Cloud sign-ins are separate from venue accounts. The cloud scorekeeper can manage volunteer access and view the event. Lead queuers can invite only queue volunteers for the event. Queue volunteers can confirm team arrivals for a scheduled match. The **Queue check-ins** panel on the local Match control desk shows received confirmations. A confirmation does not load, ready, or start a match.
 
 If the venue loses internet, continue running the event in local Spark. Volunteers see the latest synced schedule on the cloud site, along with the last sync time. Check-ins reach the desk after it reconnects if the match and team assignment still apply. If a lineup or team number changes, have the queue volunteer re-confirm the current assignment. Use radio or paper if the field crew needs arrival confirmation during an outage.
 
-Use a separate cloud instance or archive the current instance before preparing another event. A cloud site hosts one event. If you replace the local event database, Spark pauses the previous cloud connection. Check the cloud and venue event records before reusing their data.
+Every event uses its own link and setup code. Each local Spark event remains connected to its own cloud event regardless of which event someone opens in the browser. If you replace a local event database, Spark pauses that database’s previous cloud connection. Check the cloud and venue event records before reusing their data.
+
+When updating an earlier single-event deployment, back up its cloud database before the first startup. Spark Cloud automatically carries the existing event, setup and sync connection, volunteer access, and check-ins into the new version.
