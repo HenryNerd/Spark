@@ -2,8 +2,24 @@ import { matchDuration, secondsRemaining } from './timing-state.mjs';
 import { parseCsv } from './csv-state.mjs';
 
 export const scheduleMatchTypes = ['Robot Round', 'Practice', 'Test Match'];
+export const tbdTeam = 'TBD';
 
-export function validateScheduleMatch(state, { name, type, time, fieldId, teamA, teamB }, previous = null) {
+const isTeamMatch = type => type === 'Robot Round' || type === 'Practice';
+
+export function hasTbdTeam(match) {
+  return isTeamMatch(match?.type) && (match.teamA === tbdTeam || match.teamB === tbdTeam);
+}
+
+export function matchSideCanBeWildcard(match, side) {
+  const number = match?.[`team${side}`];
+  return isTeamMatch(match?.type) && Boolean(number) && number !== tbdTeam;
+}
+
+export function matchSideIsWildcard(match, side) {
+  return matchSideCanBeWildcard(match, side) && match[`wildcard${side}`] === true;
+}
+
+export function validateScheduleMatch(state, { name, type, time, fieldId, teamA, teamB, wildcardA, wildcardB }, previous = null) {
   const nonBreak = type === 'Non Break Item';
   const testMatch = type === 'Test Match';
   if (!name.trim()) throw new Error('Enter a match or schedule item name.');
@@ -19,13 +35,24 @@ export function validateScheduleMatch(state, { name, type, time, fieldId, teamA,
       throw new Error('Choose a field from this event.');
     }
     for (const [label, number, key] of [['Team A', teamA, 'teamA'], ['Team B', teamB, 'teamB']]) {
+      if (isTeamMatch(type) && number === tbdTeam) continue;
       if (!(testMatch && !number) && !state.teams.some(team => team.number === number) && !(previous?.type === type && previous[key] === number)) {
         throw new Error(`Choose ${label} from the event roster.`);
       }
     }
-    if (teamA && teamA === teamB && !(previous?.teamA === teamA && previous?.teamB === teamB)) throw new Error('Choose different teams for Team A and Team B.');
+    if (teamA && teamA === teamB && !(isTeamMatch(type) && teamA === tbdTeam)
+      && !(previous?.teamA === teamA && previous?.teamB === teamB)) throw new Error('Choose different teams for Team A and Team B.');
   }
-  return { name: name.trim(), type, time: parsed === null ? time : formatScheduleTime(parsed), fieldId, teamA, teamB };
+  const match = { name: name.trim(), type, time: parsed === null ? time : formatScheduleTime(parsed), fieldId, teamA, teamB };
+  for (const [side, wildcard] of [['A', wildcardA], ['B', wildcardB]]) {
+    if (wildcard === undefined) continue;
+    if (typeof wildcard !== 'boolean') throw new Error(`Choose a valid wildcard setting for Team ${side}.`);
+    if (wildcard && (!matchSideCanBeWildcard(match, side) || !state.teams.some(team => team.number === match[`team${side}`]))) {
+      throw new Error(`Assign Team ${side} from the roster before marking it as a wildcard.`);
+    }
+    match[`wildcard${side}`] = wildcard;
+  }
+  return match;
 }
 
 export function validateScheduleCsvRow(state, cells) {
@@ -34,7 +61,10 @@ export function validateScheduleCsvRow(state, cells) {
   const fields = fieldName ? state.fields.filter(field => field.name.toLowerCase() === fieldName.toLowerCase()) : [];
   if (fields.length > 1) throw new Error(`More than one field is named “${fieldName}”. Give each field a distinct name before importing.`);
   if (fieldName && !fields.length) throw new Error(`Unknown field “${fieldName}”.`);
-  return validateScheduleMatch(state, { name, type, time, fieldId: fields[0]?.id || '', teamA, teamB });
+  const normalizeTeam = value => isTeamMatch(type) && value.toUpperCase() === tbdTeam ? tbdTeam : value;
+  return validateScheduleMatch(state, {
+    name, type, time, fieldId: fields[0]?.id || '', teamA: normalizeTeam(teamA), teamB: normalizeTeam(teamB)
+  });
 }
 
 export function importScheduleCsv(state, csv, makeId) {

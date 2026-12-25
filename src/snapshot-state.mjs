@@ -5,7 +5,7 @@ import { activeScheduleBreak } from './schedule-state.mjs';
 
 const eventScheduleKeys = ['name', 'date', 'timeZone', 'matchLength'];
 const fieldKeys = ['id', 'name', 'color', 'status', 'mode', 'currentMatch', 'loadedBreakId', 'startAt', 'countdownUntil', 'runDuration', 'notReady'];
-const matchKeys = ['id', 'name', 'type', 'time', 'fieldId', 'teamA', 'teamB', 'status', 'countdownStartedAt', 'countdownDeadlineAt'];
+const matchKeys = ['id', 'name', 'type', 'time', 'fieldId', 'teamA', 'teamB', 'wildcardA', 'wildcardB', 'status', 'countdownStartedAt', 'countdownDeadlineAt'];
 const breakKeys = ['id', 'title', 'meal', 'startTime', 'endTime', 'afterMatchId', 'status', 'startedAt', 'endedAt', 'endDeadlineAt'];
 const audienceScheduleKeys = ['mode', 'currentFieldId', 'activeFieldId', 'presenterField'];
 const audienceDisplayKeys = [...audienceScheduleKeys, 'scheduleView', 'awardsMode', 'backgroundImage', 'accentColor', 'sponsorStartedAt', 'sponsorSeconds'];
@@ -34,7 +34,7 @@ export function createSnapshot(snapshot, role, display, now = Date.now()) {
   visible.sponsors = (state.sponsors || []).map(sponsor => pick(sponsor, ['id', 'name', 'tagline', 'image']));
   const mode = audienceDisplayMode(state, state.fields.find(isActiveField), activeScheduleBreak(state, now));
   if (display === 'audience' && mode === 'results' && state.audience.result) {
-    visible.audience.result = pick(state.audience.result, ['matchId', 'teamA', 'teamB', 'scoreA', 'scoreB', 'roundA', 'roundB', 'highScoreA', 'highScoreB']);
+    visible.audience.result = pick(state.audience.result, ['matchId', 'teamA', 'teamB', 'wildcardA', 'wildcardB', 'scoreA', 'scoreB', 'roundA', 'roundB', 'highScoreA', 'highScoreB']);
   }
   const presentation = awardPresentation(state.audience);
   if (display !== 'field' && mode === 'awards' && presentation !== 'hidden') {

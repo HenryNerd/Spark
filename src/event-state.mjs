@@ -1,4 +1,4 @@
-import { validateScheduleMatch } from './schedule-state.mjs';
+import { hasTbdTeam, matchSideCanBeWildcard, tbdTeam, validateScheduleMatch } from './schedule-state.mjs';
 import { matchDuration } from './timing-state.mjs';
 import { rankedAwardError } from './award-state.mjs';
 import { rosterError } from './roster-state.mjs';
@@ -19,6 +19,54 @@ export const freshEvent = () => ({
 export const newEvent = () => ({ ...freshEvent(), setup: { status: 'pending' } });
 
 export const isActiveField = field => field?.status === 'running' || field?.status === 'countdown';
+
+const matchSides = ['A', 'B'];
+const lineupLocked = item => item?.status === 'ready' || isActiveField(item);
+const tbdEditBlocker = 'Stop or Un-Ready this match before changing a team to TBD.';
+const wildcardEditBlocker = 'Stop this match before changing its wildcard assignments.';
+const addsTbdTeam = (prior, match) => hasTbdTeam(match)
+  && (!hasTbdTeam(prior) || matchSides.some(side => match[`team${side}`] === tbdTeam && prior[`team${side}`] !== tbdTeam));
+const changesWildcard = (prior, match) => matchSides.some(side => (prior?.[`wildcard${side}`] === true) !== (match[`wildcard${side}`] === true));
+
+export function matchTbdBlocker(match) {
+  return hasTbdTeam(match) ? 'Assign a team to each TBD slot before readying or starting this match.' : null;
+}
+
+function wildcardSlotError(teams, match) {
+  for (const side of matchSides) {
+    const flag = match[`wildcard${side}`];
+    if (flag !== undefined && typeof flag !== 'boolean') return `Choose a valid wildcard setting for Team ${side}.`;
+    if (flag && (!matchSideCanBeWildcard(match, side) || !teams.has(match[`team${side}`]))) {
+      return `Assign Team ${side} from the roster before marking it as a wildcard.`;
+    }
+  }
+  return null;
+}
+
+function matchLineupError(previous, next) {
+  const hasLineupSettings = match => hasTbdTeam(match) || match.wildcardA === true || match.wildcardB === true
+    || match.wildcardA !== undefined && typeof match.wildcardA !== 'boolean'
+    || match.wildcardB !== undefined && typeof match.wildcardB !== 'boolean';
+  if (!next.matches.some(hasLineupSettings) && !previous?.matches.some(hasLineupSettings)) return null;
+  const previousMatches = new Map((previous?.matches || []).map(match => [match.id, match]));
+  const lockedMatches = fields => new Set(fields.filter(lineupLocked).map(field => field.currentMatch));
+  const activeMatches = fields => new Set(fields.filter(isActiveField).map(field => field.currentMatch));
+  const priorLocked = lockedMatches(previous?.fields || []);
+  const nextLocked = lockedMatches(next.fields);
+  const priorActive = activeMatches(previous?.fields || []);
+  const nextActive = activeMatches(next.fields);
+  const teams = new Set(next.teams?.map(team => team.number));
+  for (const match of next.matches) {
+    const prior = previousMatches.get(match.id);
+    const invalidWildcard = wildcardSlotError(teams, match);
+    if (invalidWildcard) return invalidWildcard;
+    if (changesWildcard(prior, match) && (isActiveField(prior) || isActiveField(match) ||
+        priorActive.has(match.id) || nextActive.has(match.id))) return wildcardEditBlocker;
+    if (addsTbdTeam(prior, match) && (lineupLocked(prior) || priorLocked.has(match.id))) return tbdEditBlocker;
+    if (hasTbdTeam(match) && (lineupLocked(match) || nextLocked.has(match.id))) return matchTbdBlocker(match);
+  }
+  return null;
+}
 
 export const isRunningBreak = item => !item.endedAt && !['done', 'cancelled'].includes(item.status)
   && (item.startedAt != null || item.status === 'running');
@@ -161,6 +209,8 @@ export function transitionError(previous, next) {
   if (invalidRoster) return invalidRoster;
   const invalidAward = rankedAwardError(previous, next);
   if (invalidAward) return invalidAward;
+  const invalidLineup = matchLineupError(previous, next);
+  if (invalidLineup) return invalidLineup;
   if (next.fields.filter(field => field.status === 'current').length > 1
     || next.matches.filter(match => match.status === 'current').length > 1) return 'Only one match can be Up Next at a time.';
   if (next.fields.filter(field => field.status === 'next').length > 1
@@ -320,7 +370,7 @@ export function nextUpMatch(state, fieldId) {
 export function canAnnouncerReady(state, matchId) {
   const match = state.matches.find(candidate => candidate.id === matchId);
   const field = state.fields.find(candidate => candidate.currentMatch === matchId);
-  if (!state.event.announcerOK || !match || !field || ['Test Match', 'Non Break Item'].includes(match.type)) return false;
+  if (!state.event.announcerOK || !match || !field || hasTbdTeam(match) || ['Test Match', 'Non Break Item'].includes(match.type)) return false;
   const eligible = status => ['loaded', 'next', 'current', 'ready', 'stopped'].includes(status);
   return eligible(field.status) && eligible(match.status)
     && (['ready', 'current'].includes(match.status) || field.id === audienceField(state)?.id);
@@ -336,6 +386,8 @@ export function matchReadyBlockers(state, fieldId) {
   const match = state.matches.find(candidate => candidate.id === field?.currentMatch);
   const blockers = [];
   if (!field || !match) return ['Load a match before marking it ready.'];
+  const tbdBlocker = matchTbdBlocker(match);
+  if (tbdBlocker) blockers.push(tbdBlocker);
   if (state.audience.currentFieldId && state.audience.currentFieldId !== fieldId) blockers.push('Select this match as Up Next first.');
   const breakBlocker = matchBreakBlocker(state);
   if (breakBlocker) blockers.push(breakBlocker);
@@ -378,7 +430,8 @@ export function unreadyMatch(state, fieldId) {
 export function startMatch(state, fieldId, now = Date.now(), { holdFinished = false } = {}) {
   const field = state.fields.find(candidate => candidate.id === fieldId);
   const match = state.matches.find(candidate => candidate.id === field?.currentMatch);
-  if (match?.type === 'Non Break Item' || !field?.currentMatch || field.status !== 'ready' || match?.status !== 'ready' || state.fields.some(isActiveField) || matchBreakBlocker(state)) return state;
+  if (match?.type === 'Non Break Item' || hasTbdTeam(match) || !field?.currentMatch || field.status !== 'ready'
+    || match?.status !== 'ready' || state.fields.some(isActiveField) || matchBreakBlocker(state)) return state;
   const countdown = state.event.startCountdown > 0;
   return {
     ...state,
@@ -486,16 +539,41 @@ export function completeExpiredBreaks(state, now) {
 
 export const matchStatuses = { scheduled: 'Scheduled', loaded: 'Loaded', current: 'Up Next', next: 'On Deck', ready: 'Ready', countdown: 'Starting', running: 'Running', stopped: 'Match Aborted', error: 'Timer Error', done: 'Completed' };
 
-export const matchEditFields = ['name', 'type', 'time', 'fieldId', 'teamA', 'teamB', 'status'];
-const originalMatchValue = (match, key) => key === 'status' && match.type === 'Non Break Item'
-  ? scheduleItemStatus(match) : match[key] ?? null;
+export const matchEditFields = ['name', 'type', 'time', 'fieldId', 'teamA', 'teamB', 'wildcardA', 'wildcardB', 'status'];
+const isWildcardField = key => key === 'wildcardA' || key === 'wildcardB';
+function originalMatchValue(match, key) {
+  if (isWildcardField(key)) return match[key] === true;
+  if (key === 'status' && match.type === 'Non Break Item') return scheduleItemStatus(match);
+  return match[key] ?? null;
+}
+
+function resetChangedWildcardAssignments(match, changes) {
+  const candidate = { ...match, ...changes };
+  const adjusted = { ...changes };
+  for (const side of matchSides) {
+    const flag = `wildcard${side}`;
+    if (match[flag] === true && !Object.hasOwn(changes, flag) &&
+        (candidate[`team${side}`] !== match[`team${side}`] || !matchSideCanBeWildcard(candidate, side))) {
+      adjusted[flag] = false;
+    }
+  }
+  return adjusted;
+}
 
 export function matchEditPatch(original, changes) {
-  const keys = matchEditFields.filter(key => Object.hasOwn(changes, key)
-    && originalMatchValue(original, key) !== originalMatchValue(changes, key));
+  const updates = resetChangedWildcardAssignments(original, changes);
+  const keys = new Set(matchEditFields.filter(key => Object.hasOwn(updates, key)
+    && originalMatchValue(original, key) !== originalMatchValue(updates, key)));
+  for (const side of matchSides) {
+    const team = `team${side}`;
+    const wildcard = `wildcard${side}`;
+    // A wildcard edit belongs to the team that the operator saw on this side.
+    if (keys.has(wildcard) && original[team] != null) keys.add(team);
+    if (keys.has(team)) keys.add(wildcard);
+  }
   return {
-    originals: Object.fromEntries(keys.map(key => [key, originalMatchValue(original, key)])),
-    changes: Object.fromEntries(keys.map(key => [key, originalMatchValue(changes, key)]))
+    originals: Object.fromEntries([...keys].map(key => [key, originalMatchValue(original, key)])),
+    changes: Object.fromEntries([...keys].map(key => [key, originalMatchValue(Object.hasOwn(updates, key) ? updates : original, key)]))
   };
 }
 
@@ -509,22 +587,24 @@ export function applyMatchEdit(state, patch, now = Date.now()) {
     || typeof originals !== 'object' || typeof changes !== 'object') throw new RangeError('Provide match changes and their original values.');
   const keys = Object.keys(changes);
   if (!keys.length || Object.keys(originals).length !== keys.length || keys.some(key => !matchEditFields.includes(key)
-    || !Object.hasOwn(originals, key) || (typeof changes[key] !== 'string' && (key !== 'fieldId' || changes[key] !== null)))) {
+    || !Object.hasOwn(originals, key) || (isWildcardField(key) ? typeof changes[key] !== 'boolean'
+      : typeof changes[key] !== 'string' && (key !== 'fieldId' || changes[key] !== null)))) {
     throw new RangeError('Provide only editable match fields and their original values.');
   }
   const match = state?.matches.find(item => item.id === matchId);
   if (!match) throw matchEditConflict('This match was removed. Your draft is still open.');
   const conflicts = keys.filter(key => originalMatchValue(match, key) !== originals[key]);
   if (conflicts.length) {
-    const labels = { fieldId: 'field', teamA: 'team A', teamB: 'team B' };
+    const labels = { fieldId: 'field', teamA: 'team A', teamB: 'team B', wildcardA: 'Team A wildcard', wildcardB: 'Team B wildcard' };
     const details = conflicts.map(key => `${labels[key] || key} is now “${match[key] ?? 'Unassigned'}”`).join(', ');
     throw matchEditConflict(`Another desk changed this match. ${details}. Reopen the editor to start from the current values.`);
   }
   const prior = { ...match, name: match.name ?? '', time: match.time ?? '', teamA: match.teamA ?? '', teamB: match.teamB ?? '' };
+  const requested = resetChangedWildcardAssignments(match, changes);
   let checked;
-  try { checked = validateScheduleMatch(state, { ...prior, ...changes }, prior); }
+  try { checked = validateScheduleMatch(state, { ...prior, ...requested }, prior); }
   catch (error) { throw new RangeError(error.message); }
-  const updates = Object.fromEntries(keys.filter(key => key !== 'status').map(key => [key, checked[key]]));
+  const updates = Object.fromEntries(Object.keys(requested).filter(key => key !== 'status').map(key => [key, checked[key]]));
   const statusChanged = Object.hasOwn(changes, 'status');
   if (match.type === 'Non Break Item') {
     if (Object.hasOwn(changes, 'type')) throw new RangeError('The type of a Non Break Item cannot be changed.');
@@ -539,15 +619,21 @@ export function applyMatchEdit(state, patch, now = Date.now()) {
 export function editMatchState(state, matchId, updates, now = Date.now()) {
   const match = state.matches.find(item => item.id === matchId);
   if (!match) throw new RangeError('Choose an existing match.');
-  const { status = match.status, fieldId = match.fieldId, ...details } = updates;
+  const { status = match.status, fieldId = match.fieldId, ...details } = resetChangedWildcardAssignments(match, updates);
   if (!Object.hasOwn(matchStatuses, status)) throw new RangeError('Choose a valid match status.');
   const source = state.fields.find(field => field.currentMatch === matchId);
+  const candidate = { ...match, ...details, status };
+  const reject = message => { throw matchEditConflict(message); };
+  if (changesWildcard(match, candidate) && (isActiveField(source) || isActiveField(match) || isActiveField(candidate))) reject(wildcardEditBlocker);
+  const invalidWildcard = wildcardSlotError(new Set(state.teams?.map(team => team.number)), candidate);
+  if (invalidWildcard) reject(invalidWildcard);
+  if (addsTbdTeam(match, candidate) && (lineupLocked(source) || lineupLocked(match))) reject(tbdEditBlocker);
+  if (lineupLocked(candidate) && matchTbdBlocker(candidate)) reject(matchTbdBlocker(candidate));
   const statusChanged = status !== match.status;
   const fieldChanged = fieldId !== match.fieldId;
   const updateDetails = (event, values) => ({ ...event,
     matches: event.matches.map(item => item.id === matchId ? { ...item, ...values } : item) });
   if (!statusChanged && !fieldChanged) return updateDetails(state, details);
-  const reject = message => { throw matchEditConflict(message); };
   if (isActiveField(source)) {
     if (fieldChanged || !['stopped', 'error'].includes(status)) reject('Stop the match before changing its status or field.');
     const stopped = abortMatch(state, source.id);

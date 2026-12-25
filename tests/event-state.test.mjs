@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { deleteScheduleItems, fieldRemovalBlocker, matchesAffectedByFieldRemoval, removeField, setFieldDisplayMode } from '../src/event-state.mjs';
+import { applyMatchEdit, matchEditPatch, matchTbdBlocker } from '../src/event-state.mjs';
+import { tbdTeam } from '../src/schedule-state.mjs';
 import { hideMatch, matchVisibility, matchVisibilityBlocker, onDeckScheduleItem, startScheduleItemCountdown, dismissScheduleItem, scheduleItemStatus, setScheduleItemStatus, matchReadyBlockers, matchStartWarnings, setAnnouncerReady, isActiveField, abortMatch, discardMatch, currentMatch, nextUpMatch, unreadyMatch, enterAwardsMode, onDeckBreak, completeBreak, editMatchState, loadBreak, setBreakStatus, audienceField, loadMatch, readyMatch, startMatch, advanceCountdown, completeExpiredMatches, transitionError } from '../src/event-state.mjs';
 
 const event = () => ({
@@ -361,6 +363,79 @@ test('editor status changes use the field queue, Ready, countdown, and Stop tran
   const running = advanceCountdown(countdown, 6001);
   assert.throws(() => editMatchState(running, 'm1', { status: 'done' }), /Stop the match/);
   assert.equal(editMatchState(running, 'm1', { status: 'stopped' }).fields[0].status, 'stopped');
+});
+
+function realTeamMatch(teamB = '2') {
+  const state = event();
+  state.teams = [{ number: '1', name: 'One' }, { number: '2', name: 'Two' }, { number: '3', name: 'Three' }];
+  state.matches[0] = {
+    ...state.matches[0], type: 'Robot Round', name: 'Match 1', time: '9:00 AM', teamA: '1', teamB,
+  };
+  return state;
+}
+
+test('an explicit TBD match can be staged but waits for team assignment before Ready and Start', () => {
+  const initial = realTeamMatch(tbdTeam);
+  const staged = currentMatch(initial, 'f1');
+  assert.equal(transitionError(initial, staged), null);
+  assert.equal(staged.matches[0].status, 'current');
+  assert.match(matchTbdBlocker(staged.matches[0]), /TBD/);
+  assert.match(matchReadyBlockers(staged, 'f1').join(' '), /Assign a team to each TBD slot/);
+  assert.equal(readyMatch(staged, 'f1'), staged);
+  assert.throws(() => editMatchState(staged, 'm1', { status: 'ready' }), /TBD/);
+  const forcedReady = {
+    ...staged,
+    fields: staged.fields.map(item => item.id === 'f1' ? { ...item, status: 'ready' } : item),
+    matches: staged.matches.map(item => item.id === 'm1' ? { ...item, status: 'ready' } : item),
+  };
+  assert.match(transitionError(staged, forcedReady), /TBD/);
+  assert.equal(startMatch(forcedReady, 'f1'), forcedReady);
+  const filled = editMatchState(staged, 'm1', { teamB: '2' });
+  const ready = readyMatch(filled, 'f1');
+  assert.equal(transitionError(filled, ready), null);
+  const started = startMatch(ready, 'f1', 1000);
+  assert.equal(transitionError(ready, started), null);
+  assert.equal(started.fields[0].status, 'countdown');
+  assert.throws(() => editMatchState(ready, 'm1', { teamB: tbdTeam }), /Stop or Un-Ready/);
+  assert.throws(() => editMatchState(started, 'm1', { status: 'stopped', teamB: tbdTeam }), /Stop or Un-Ready/);
+  const unstaged = unreadyMatch(ready, 'f1');
+  const returnedToTbd = editMatchState(unstaged, 'm1', { teamB: tbdTeam });
+  assert.equal(transitionError(unstaged, returnedToTbd), null);
+  assert.match(transitionError(ready, returnedToTbd), /Stop or Un-Ready/);
+});
+
+test('wildcard flags belong to real teams and can be set or cleared only before or after a run', () => {
+  const initial = realTeamMatch();
+  const wildcard = editMatchState(initial, 'm1', { wildcardA: true });
+  assert.equal(transitionError(initial, wildcard), null);
+  const staged = currentMatch(wildcard, 'f1');
+  const ready = readyMatch(staged, 'f1');
+  const active = startMatch(ready, 'f1', 1000);
+  assert.equal(active.matches[0].wildcardA, true);
+  assert.equal(transitionError(ready, active), null);
+  assert.throws(() => editMatchState(active, 'm1', { wildcardA: false }), /Stop this match/);
+  const forcedEdit = { ...active, matches: [{ ...active.matches[0], wildcardA: false }, ...active.matches.slice(1)] };
+  assert.match(transitionError(active, forcedEdit), /Stop this match/);
+  const revised = editMatchState(wildcard, 'm1', { teamA: tbdTeam });
+  assert.equal(revised.matches[0].wildcardA, false);
+  assert.equal(transitionError(wildcard, revised), null);
+  assert.throws(() => editMatchState(revised, 'm1', { wildcardA: true }), /Assign Team A/);
+  assert.throws(() => editMatchState(initial, 'm1', { teamA: '', wildcardA: true }), /Assign Team A/);
+  const testMatch = editMatchState(wildcard, 'm1', { type: 'Test Match', teamA: '', teamB: '' });
+  assert.equal(testMatch.matches[0].wildcardA, false);
+  assert.equal(startMatch(readyMatch(testMatch, 'f1'), 'f1', 1000).fields[0].status, 'countdown');
+});
+
+test('match-edit wildcard changes keep the original team assignment in the optimistic check', () => {
+  const before = realTeamMatch();
+  const draft = matchEditPatch(before.matches[0], { wildcardA: true });
+  assert.deepEqual(draft, {
+    originals: { wildcardA: false, teamA: '1' },
+    changes: { wildcardA: true, teamA: '1' },
+  });
+  assert.equal(applyMatchEdit(before, { matchId: 'm1', ...draft }).matches[0].wildcardA, true);
+  const concurrent = editMatchState(before, 'm1', { teamA: '3' });
+  assert.throws(() => applyMatchEdit(concurrent, { matchId: 'm1', ...draft }), /Another desk changed this match/);
 });
 
 test('one running break blocks Ready and Start through shared transitions', () => {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { generateSchedule, importScheduleCsv, nextItemAfterBreak, unplacedScheduleBreaks, validateScheduleMatch } from '../src/schedule-state.mjs';
+import { generateSchedule, hasTbdTeam, importScheduleCsv, matchSideIsWildcard, nextItemAfterBreak, tbdTeam, unplacedScheduleBreaks, validateScheduleMatch } from '../src/schedule-state.mjs';
 
 test('break lookup keeps its completed anchor and selects the next chronological item', () => {
   const matches = [
@@ -92,6 +92,26 @@ test('schedule CSV accepts quoted names, fields, multiline cells, and leading-ze
     { id: 'm2', status: 'scheduled', name: 'Opening\nby "Spark"', type: 'Non Break Item', time: '9:20 AM', fieldId: '', teamA: '', teamB: '' },
     { id: 'm3', status: 'scheduled', name: 'Field check', type: 'Test Match', time: '', fieldId: 'blue', teamA: '', teamB: '0012' },
   ]);
+});
+
+test('schedule imports normalize TBD while keeping both explicit placeholders and real team numbers', () => {
+  let serial = 0;
+  const rows = importScheduleCsv(roster, 'Round, Robot Round, 9:00 AM, "Blue, Stage", tbd, 0012\n'
+    + 'Warmup, Practice, 9:10 AM, "Blue, Stage", TBD, Tbd', () => `m${++serial}`);
+  assert.deepEqual(rows.map(({ teamA, teamB }) => [teamA, teamB]), [[tbdTeam, '0012'], [tbdTeam, tbdTeam]]);
+  assert.ok(rows.every(hasTbdTeam));
+  assert.throws(() => importScheduleCsv(roster, 'Field check, Test Match,, "Blue, Stage", TBD,', () => 'm'), /Row 1: Choose Team A/);
+  assert.throws(() => importScheduleCsv(roster, 'Welcome, Non Break Item, 9:00 AM,, TBD,', () => 'm'), /Leave the field and both teams blank/);
+});
+
+test('schedule match validation accepts an assigned wildcard without creating it on a placeholder', () => {
+  const match = { name: 'Round', type: 'Robot Round', time: '9:00 AM', fieldId: 'blue', teamA: '0012', teamB: tbdTeam };
+  assert.deepEqual(validateScheduleMatch(roster, { ...match, wildcardA: true }), { ...match, wildcardA: true });
+  assert.equal(matchSideIsWildcard({ ...match, wildcardA: true }, 'A'), true);
+  assert.equal(matchSideIsWildcard({ ...match, wildcardB: true }, 'B'), false);
+  assert.throws(() => validateScheduleMatch(roster, { ...match, wildcardB: true }), /Assign Team B from the roster/);
+  assert.throws(() => validateScheduleMatch(roster, { ...match, type: 'Test Match', teamB: '', wildcardA: true }), /wildcard/);
+  assert.throws(() => validateScheduleMatch(roster, { ...match, wildcardA: 'true' }), /wildcard setting/);
 });
 
 test('schedule import rejects the whole batch with a physical row number and a specific error', () => {

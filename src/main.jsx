@@ -7,14 +7,14 @@ import './audience.css';
 import './schedule.css';
 import './settings.css';
 import './match-controller.css';
-import { activeScheduleBreak, breakSecondsRemaining, nextItemAfterBreak, parseScheduleTime, formatScheduleTime, matchTimeOrder, generateSchedule, unplacedScheduleBreaks, scheduledSecondsRemaining, eventTimeZone, validEventDate, scheduleMatchTypes, validateScheduleMatch, importScheduleCsv, scheduleBreakTimer } from './schedule-state.mjs';
+import { activeScheduleBreak, breakSecondsRemaining, nextItemAfterBreak, parseScheduleTime, formatScheduleTime, matchTimeOrder, generateSchedule, unplacedScheduleBreaks, scheduledSecondsRemaining, eventTimeZone, validEventDate, scheduleMatchTypes, validateScheduleMatch, importScheduleCsv, scheduleBreakTimer, tbdTeam, matchSideIsWildcard } from './schedule-state.mjs';
 import { parseCsv } from './csv-state.mjs';
 import { saveTeam } from './roster-state.mjs';
 import { useAwardOrder } from './use-award-order.jsx';
 import { presetAwardNames, includesAwardName, addPresetAwards, awardPersonName, hasAwardRecipient, revealedAwardRecipient, awardPresentation, awardTitleRank, presentAward } from './award-state.mjs';
 import { audienceCountdownItem, audienceDisplayMode, audienceSourceBlocker, selectAudienceSource, validAudienceAccentColor } from './audience-state.mjs';
 import { deleteScheduleItems, scheduleDeletionBlocker, scheduleItemStatuses, scheduleItemStatus, setScheduleItemStatus } from './event-state.mjs';
-import { hideMatch, matchVisibility, matchVisibilityBlocker, onDeckScheduleItem, startScheduleItemCountdown, dismissScheduleItem, matchReadyBlockers, matchStartWarnings, canAnnouncerReady, setAnnouncerReady, isActiveField, audienceField, abortMatch, discardMatch, currentMatch, nextUpMatch, unreadyMatch, enterAwardsMode, onDeckBreak, completeBreak, matchStatuses, matchEditPatch, fieldAwardsBlocker, fieldRemovalBlocker, matchesAffectedByFieldRemoval, removeField, setFieldDisplayMode, matchBreakBlocker, loadBreak, breakStatuses, breakStartBlocker, setBreakStatus, loadMatch, readyMatch, startMatch } from './event-state.mjs';
+import { hideMatch, matchVisibility, matchVisibilityBlocker, onDeckScheduleItem, startScheduleItemCountdown, dismissScheduleItem, matchReadyBlockers, matchStartWarnings, matchTbdBlocker, canAnnouncerReady, setAnnouncerReady, isActiveField, audienceField, abortMatch, discardMatch, currentMatch, nextUpMatch, unreadyMatch, enterAwardsMode, onDeckBreak, completeBreak, matchStatuses, matchEditPatch, fieldAwardsBlocker, fieldRemovalBlocker, matchesAffectedByFieldRemoval, removeField, setFieldDisplayMode, matchBreakBlocker, loadBreak, breakStatuses, breakStartBlocker, setBreakStatus, loadMatch, readyMatch, startMatch } from './event-state.mjs';
 
 import { tones, enableAudio, playSound } from './sounds.mjs';
 import { useEvent } from './use-event.jsx';
@@ -375,8 +375,24 @@ function App({ user, logout, refreshAuth }) {
 function PageHeading({ eyebrow, title, description, actions }) { return <div className="page-heading"><div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1><p>{description}</p></div>{actions && <div className="heading-actions">{actions}</div>}</div>; }
 function Button({ children, tone = 'default', icon, onClick, className = '', ...props }) { const readOnly = useContext(ReadOnly); if (readOnly) return null; return <button className={`button button-${tone} ${className}`} onClick={onClick} {...props}>{icon && <Icon name={icon} size={16} />}{children}</button>; }
 function Status({ status }) { const labels = { running: 'Running', stopped: 'Match Aborted', countdown: 'Starting', ready: 'Ready', empty: 'No match', loaded: 'Loaded', scheduled: 'Scheduled', done: 'Completed', assigned: 'Assigned', next: 'On Deck', current: 'Up Next', cancelled: 'Cancelled', unassigned: 'Unassigned' }; return <span className={`status status-${status}`}>{(status === 'running' || status === 'countdown' || status === 'countingDown') && <i />}{labels[status] || scheduleItemStatuses[status] || status}</span>; }
-function teamName(data, number, short = false) { const team = teamById(data, number); return team ? short ? team.name : `${team.number} · ${team.name}` : 'Choose a team'; }
-function MatchTeams({ data, match }) { if (match?.type === 'Non Break Item') return null; if (match?.type === 'Test Match' && !match.teamA && !match.teamB) return <div className="match-teams"><span>No Teams</span></div>; return <div className="match-teams"><span><b className="team-number">{match?.teamA || '—'}</b>{teamById(data, match?.teamA)?.name || 'TBD'}</span><em>vs</em><span><b className="team-number">{match?.teamB || '—'}</b>{teamById(data, match?.teamB)?.name || 'TBD'}</span></div>; }
+function teamName(data, number, short = false) {
+  if (number === tbdTeam) return tbdTeam;
+  const team = teamById(data, number);
+  return team ? short ? team.name : `${team.number} · ${team.name}` : 'Choose a team';
+}
+const matchSlotNumber = number => number && number !== tbdTeam ? number : '—';
+const matchSlotName = (data, number, fallback) => number === tbdTeam ? tbdTeam : teamById(data, number)?.name || fallback;
+const wildcardLabel = (match, side) => matchSideIsWildcard(match, side) ? ' · Wildcard' : '';
+function matchLineupName(data, match, side, fallback) {
+  return `${matchSlotName(data, match?.[`team${side}`], fallback) || ''}${wildcardLabel(match, side)}`;
+}
+
+function MatchTeams({ data, match }) {
+  if (match?.type === 'Non Break Item') return null;
+  if (match?.type === 'Test Match' && !match.teamA && !match.teamB) return <div className="match-teams"><span>No Teams</span></div>;
+  const slot = side => <span><b className="team-number">{matchSlotNumber(match?.[`team${side}`])}</b>{matchLineupName(data, match, side, 'TBD')}</span>;
+  return <div className="match-teams">{slot('A')}<em>vs</em>{slot('B')}</div>;
+}
 function confirmMatchStart(match, field, warnings, action = 'start', blocked = false) {
   const ready = action === 'ready';
   return new Promise(resolve => {
@@ -414,7 +430,7 @@ async function requestMatchAction(data, save, fieldId, action, options) {
   const ready = action === 'ready';
   if (!ready && (field.status !== 'ready' || match.status !== 'ready' || data.fields.some(isActiveField))) return;
   const breakBlocker = matchBreakBlocker(data);
-  const blockers = ready ? matchReadyBlockers(data, fieldId) : breakBlocker ? [breakBlocker] : [];
+  const blockers = ready ? matchReadyBlockers(data, fieldId) : [matchTbdBlocker(match), breakBlocker].filter(Boolean);
   if (blockers.length) { await confirmMatchStart(match, field, blockers, action, true); return; }
   let displays = match.type === 'Test Match' ? [] : await connectedFieldDisplays();
   const warnings = match.type === 'Test Match' ? [] : matchStartWarnings(data, fieldId, displays);
@@ -429,6 +445,11 @@ async function requestMatchAction(data, save, fieldId, action, options) {
     if (latestMatch?.id !== match.id || latestMatch.type !== match.type || latestField.status !== field.status ||
         latestMatch.status !== match.status || previous.audience.currentFieldId !== data.audience.currentFieldId) {
       changed = ['The staged match changed. Check the current field and try again.'];
+      return previous;
+    }
+    const teamBlocker = matchTbdBlocker(latestMatch);
+    if (teamBlocker) {
+      changed = [teamBlocker];
       return previous;
     }
     if (latestMatch.type !== 'Test Match') {
@@ -479,7 +500,7 @@ function AnnouncerPage({ data, now, saveReadiness }) {
   const matchup = (match, field, empty) => match ? <>
     <div className="announcer-match-heading"><h3>{match.name}</h3><Status status={match.status} /></div>
     <p>{match.type === 'Non Break Item' ? 'Event' : field?.name || 'Field unassigned'}{match.time ? ` · ${match.time}` : ''} · {match.type}</p>
-    {match.type !== 'Non Break Item' && <div className="announcer-teams">{[match.teamA, match.teamB].map((number, index) => <div className="announcer-team" key={index}><small>TEAM {index === 0 ? 'A' : 'B'}</small><strong>{number || '—'}</strong><b>{teamById(data, number)?.name || 'TBD'}</b></div>)}</div>}
+    {match.type !== 'Non Break Item' && <div className="announcer-teams">{[match.teamA, match.teamB].map((number, index) => <div className="announcer-team" key={index}><small>TEAM {index === 0 ? 'A' : 'B'}</small><strong>{matchSlotNumber(number)}</strong><b>{matchLineupName(data, match, index === 0 ? 'A' : 'B', 'TBD')}</b></div>)}</div>}
   </> : <p className="clean-empty">{empty}</p>;
   return <><PageHeading eyebrow="LIVE EVENT" title="Announcer" description="Current teams, the next matchup, and the next break. Updates live with match control." />
     {approvalError && <p className="auth-error" role="alert">{approvalError}</p>}<div className="announcer-layout">
@@ -555,8 +576,12 @@ function ControllerMatch({ data, field, match, now }) {
   let seconds = match.status === 'done' ? 0 : duration;
   if (field?.status === 'running') seconds = matchSecondsRemaining(field.startAt, duration, now);
   if (field?.status === 'countdown') seconds = secondsRemaining(field.countdownUntil, now);
-  const teams = [match.teamA, match.teamB].filter(Boolean).map(number =>
-    [number, teamById(data, number)?.name].filter(Boolean).join(' '));
+  const teams = ['A', 'B'].flatMap(side => {
+    const number = match[`team${side}`];
+    if (!number) return [];
+    if (number === tbdTeam) return [tbdTeam];
+    return [[number, matchLineupName(data, match, side)].filter(Boolean).join(' ')];
+  });
   return <>
     <strong>{match.name}{field?.currentMatch === match.id && <> · <time>{fmt(seconds)}</time></>}</strong>
     <span>{teams.join(' · ') || 'No teams assigned'}</span>
@@ -608,10 +633,14 @@ function ControllerActions({ data, field, match, queued, status, save }) {
   if (status === 'done') return action('Clear', 'clear', () => update(discardMatch));
   if (isActiveField(field)) return <AbortMatchControl key={matchClockKey(field)} field={field} match={match}
     duration={matchDuration(null, data.event)} onAbort={() => update(abortMatch)} />;
-  if (status === 'ready') return <>
-    {action('Start', 'go', () => requestMatchAction(data, save, field.id, 'start', { holdFinished: true }))}
-    {action('Unready', 'danger', () => update(unreadyMatch))}
-  </>;
+  if (status === 'ready') {
+    const teamBlocker = matchTbdBlocker(match);
+    return <>
+      {action('Start', 'go', () => requestMatchAction(data, save, field.id, 'start', { holdFinished: true }), teamBlocker)}
+      {teamBlocker && <small>{teamBlocker}</small>}
+      {action('Unready', 'danger', () => update(unreadyMatch))}
+    </>;
+  }
   const stages = [['loaded', hideMatch], ['next', nextUpMatch], ['current', currentMatch]];
   const blockers = status === 'current' ? matchReadyBlockers(data, field.id) : [];
   return <>
@@ -997,7 +1026,7 @@ function SchedulePage({ data, save, now, setModal }) {
           <td>{item.time}</td>
           {nonBreak ? <td colSpan={3}></td> : <>
             <td><span className="field-table-tag"><i style={{ background: fieldById(data, item.fieldId)?.color }} />{fieldById(data, item.fieldId)?.name || 'Unassigned'}</span></td>
-            <td>{teamName(data, item.teamA)}</td><td>{teamName(data, item.teamB)}</td>
+            <td>{teamName(data, item.teamA)}{wildcardLabel(item, 'A')}</td><td>{teamName(data, item.teamB)}{wildcardLabel(item, 'B')}</td>
           </>}
           <td><Status status={nonBreak ? scheduleItemStatus(item) : item.status} /></td>
           {!readOnly && <td><div className="schedule-match-actions">
@@ -1016,7 +1045,8 @@ function SchedulePage({ data, save, now, setModal }) {
 }
 
 function TeamsPage({ data, setModal }) {
-  const played = number => data.matches.filter(match => match.teamA === number || match.teamB === number).length;
+  const played = number => data.matches.filter(match => ['A', 'B'].some(side =>
+    match[`team${side}`] === number && !matchSideIsWildcard(match, side))).length;
   return <>
     <PageHeading eyebrow="ROSTER" title="Teams" description="" actions={<>
       <Button tone="muted" icon="upload" onClick={() => setModal('import-teams')}>Import CSV</Button>
@@ -1565,6 +1595,8 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
   const [breakTimeError, setBreakTimeError] = useState('');
   const [teamA, setTeamA] = useState('');
   const [teamB, setTeamB] = useState('');
+  const [wildcardA, setWildcardA] = useState(false);
+  const [wildcardB, setWildcardB] = useState(false);
   const [loadFieldId, setLoadFieldId] = useState('');
   const [fieldId, setFieldId] = useState((!['quick', 'schedule'].includes(type.split(':')[1]) && type.split(':')[1]) || data.fields.find(f => !f.currentMatch)?.id || data.fields[0]?.id);
   const [awardName, setAwardName] = useState(null);
@@ -1585,6 +1617,7 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
     if (kind === 'add-match') {
       setMatchType(identifier === 'quick' ? 'Test Match' : 'Robot Round');
       setTeamA(''); setTeamB('');
+      setWildcardA(false); setWildcardB(false);
       setMatchName(identifier === 'quick' ? 'Test Match' : 'Robot Round');
       setTime(identifier === 'quick' ? '' : '9:30 AM'); setTimeError('');
     }
@@ -1625,7 +1658,9 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
     originalMatch.current = editMatch;
     setMatchStatus(editMatch.status); setMatchEditError(''); setMatchName(editMatch.name); setMatchType(editMatch.type); setTime(editMatch.time); setTimeError('');
     setFieldId(editMatch.fieldId); setTeamA(editMatch.teamA); setTeamB(editMatch.teamB);
+    setWildcardA(matchSideIsWildcard(editMatch, 'A')); setWildcardB(matchSideIsWildcard(editMatch, 'B'));
   }, [kind, identifier]);
+  const editingActiveMatch = !!editMatch && data.fields.some(field => field.currentMatch === editMatch.id && isActiveField(field));
   useEffect(() => {
     if (kind !== 'edit-break' || !editBreak) return;
     const status = editBreak.endedAt ? (editBreak.status === 'cancelled' ? 'cancelled' : 'done') : editBreak.status || 'scheduled';
@@ -1710,7 +1745,7 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
     const testMatch = matchType === 'Test Match';
     try {
       if (editing) {
-        if (await submitMatchPatch({ name: matchName, type: matchType, time, fieldId, teamA, teamB, status: matchStatus })) {
+        if (await submitMatchPatch({ name: matchName, type: matchType, time, fieldId, teamA, teamB, wildcardA, wildcardB, status: matchStatus })) {
           closeWithNotice('Match updated');
         }
         return;
@@ -1718,7 +1753,7 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
       const saved = await saveConfirmed(state => {
         const details = validateScheduleMatch(state, {
           name: testMatch && matchName === 'Robot Round' ? 'Test Match' : matchName,
-          type: matchType, time: time.trim(), fieldId: fieldId || '', teamA, teamB,
+          type: matchType, time: time.trim(), fieldId: fieldId || '', teamA, teamB, wildcardA, wildcardB,
         });
         if (testMatch && isActiveField(fieldById(state, fieldId))) throw new Error('Stop this field’s match before loading a test match.');
         const match = { id: id(), ...details, status: 'scheduled' };
@@ -1790,7 +1825,7 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
         }}>Remove field</Button>
       </div>
     </div>}
-    {(kind === 'load' || kind === 'field-mode') && <div className="modal-form">{kind === 'field-mode' ? <div className="field-context-card"><span>APPLIES TO</span><b>All fields</b><small>Change the display mode for every field.</small></div> : <div className="field-context-card"><span>FIELD</span><b>{fieldById(data, fieldId)?.name || 'Select a field'}</b><small>{fieldById(data, fieldId)?.currentMatch ? `${matchById(data, fieldById(data, fieldId).currentMatch)?.name || 'Match loaded'} is on this field` : 'Nothing is loaded yet'}</small></div>}{kind === 'load' ? <><div className="load-list-title">MATCH FROM THE SCHEDULE</div>{isActiveField(fieldById(data, fieldId)) && <p className="load-blocked" role="status">Stop this field’s match before loading another.</p>}{sortMatchesByTime(data.matches.filter(m => m.type !== 'Non Break Item' && (m.status === 'scheduled' || m.status === 'loaded'))).slice(0, 8).map(m => <button key={m.id} className="load-match-row" disabled={isActiveField(fieldById(data, fieldId)) || data.fields.some(f => f.currentMatch === m.id && isActiveField(f))} onClick={() => { if (save(previous => loadMatch(previous, m.id, fieldId))) close(); }}><span><b>{m.name}</b><small>{teamById(data, m.teamA)?.name} vs {teamById(data, m.teamB)?.name}</small></span><span className="field-tag">{fieldById(data, m.fieldId)?.name || 'Unassigned'}</span><Icon name="chevron" size={15} /></button>)}{!data.matches.some(m => m.status === 'scheduled') && <div className="clean-empty">No scheduled matches to load.</div>}</> : <><div className="load-list-title">FIELD MODE</div>{[['matches', 'Matches', 'Timer, status banners, and match name.'], ['awards', 'Awards', 'Show the season logo and hide the timer.']].map(([mode, label, help]) => <button key={mode} className={`mode-choice ${data.fields.length > 0 && data.fields.every(f => f.mode === mode) ? 'selected' : ''}`} disabled={mode === 'awards' && Boolean(awardsBlocker)} title={mode === 'awards' ? awardsBlocker || undefined : undefined}
+    {(kind === 'load' || kind === 'field-mode') && <div className="modal-form">{kind === 'field-mode' ? <div className="field-context-card"><span>APPLIES TO</span><b>All fields</b><small>Change the display mode for every field.</small></div> : <div className="field-context-card"><span>FIELD</span><b>{fieldById(data, fieldId)?.name || 'Select a field'}</b><small>{fieldById(data, fieldId)?.currentMatch ? `${matchById(data, fieldById(data, fieldId).currentMatch)?.name || 'Match loaded'} is on this field` : 'Nothing is loaded yet'}</small></div>}{kind === 'load' ? <><div className="load-list-title">MATCH FROM THE SCHEDULE</div>{isActiveField(fieldById(data, fieldId)) && <p className="load-blocked" role="status">Stop this field’s match before loading another.</p>}{sortMatchesByTime(data.matches.filter(m => m.type !== 'Non Break Item' && (m.status === 'scheduled' || m.status === 'loaded'))).slice(0, 8).map(m => <button key={m.id} className="load-match-row" disabled={isActiveField(fieldById(data, fieldId)) || data.fields.some(f => f.currentMatch === m.id && isActiveField(f))} onClick={() => { if (save(previous => loadMatch(previous, m.id, fieldId))) close(); }}><span><b>{m.name}</b><small>{matchLineupName(data, m, 'A')} vs {matchLineupName(data, m, 'B')}</small></span><span className="field-tag">{fieldById(data, m.fieldId)?.name || 'Unassigned'}</span><Icon name="chevron" size={15} /></button>)}{!data.matches.some(m => m.status === 'scheduled') && <div className="clean-empty">No scheduled matches to load.</div>}</> : <><div className="load-list-title">FIELD MODE</div>{[['matches', 'Matches', 'Timer, status banners, and match name.'], ['awards', 'Awards', 'Show the season logo and hide the timer.']].map(([mode, label, help]) => <button key={mode} className={`mode-choice ${data.fields.length > 0 && data.fields.every(f => f.mode === mode) ? 'selected' : ''}`} disabled={mode === 'awards' && Boolean(awardsBlocker)} title={mode === 'awards' ? awardsBlocker || undefined : undefined}
       onClick={() => save(p => setFieldDisplayMode(p, mode))}><span><b>{label}</b><small>{help}</small></span>{data.fields.length > 0 && data.fields.every(f => f.mode === mode) && <Icon name="check" size={16} />}</button>)}</>}<div className="modal-actions"><Button tone="muted" onClick={close}>Close</Button></div></div>}
     {(kind === 'add-team' || kind === 'edit-team') && <form className="modal-form" onSubmit={saveRosterTeam}>
       <label className="form-label">Team number
@@ -1864,7 +1899,12 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
         <label className="form-label">Type
           <select value={matchType} onChange={e => {
             setMatchType(e.target.value);
-            if (e.target.value === 'Test Match') setTime('');
+            if (e.target.value === 'Test Match') {
+              setTime('');
+              if (teamA === tbdTeam) setTeamA('');
+              if (teamB === tbdTeam) setTeamB('');
+              setWildcardA(false); setWildcardB(false);
+            }
           }}>
             {scheduleMatchTypes.map(type => <option key={type}>{type}</option>)}
           </select>
@@ -1879,18 +1919,38 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
             {data.fields.map(field => <option key={field.id} value={field.id}>{field.name}</option>)}
           </select>
         </label>
-        <label className="form-label">Team A
-          <select value={teamA} onChange={e => setTeamA(e.target.value)}>
-            <option value="">{matchType === 'Test Match' ? 'No Team' : 'Choose a team'}</option>
-            {data.teams.map(team => <option key={team.number} value={team.number}>{team.number} · {team.name}</option>)}
-          </select>
-        </label>
-        <label className="form-label">Team B
-          <select value={teamB} onChange={e => setTeamB(e.target.value)}>
-            <option value="">{matchType === 'Test Match' ? 'No Team' : 'Choose a team'}</option>
-            {data.teams.map(team => <option key={team.number} value={team.number}>{team.number} · {team.name}</option>)}
-          </select>
-        </label>
+        <div className="match-team-assignment">
+          <label className="form-label">Team A
+            <select value={teamA} onChange={e => { setTeamA(e.target.value); setWildcardA(false); setMatchEditError(''); }}>
+              <option value="">{matchType === 'Test Match' ? 'No Team' : 'Choose a team'}</option>
+              {matchType !== 'Test Match' && <option value={tbdTeam}>TBD</option>}
+              {data.teams.map(team => <option key={team.number} value={team.number}>{team.number} · {team.name}</option>)}
+            </select>
+          </label>
+          {matchType !== 'Test Match' && <label className="match-wildcard-option">
+            <input type="checkbox" checked={wildcardA} disabled={!teamA || teamA === tbdTeam || editingActiveMatch}
+              onChange={e => setWildcardA(e.target.checked)} /><span>Team A is a wildcard</span>
+          </label>}
+        </div>
+        <div className="match-team-assignment">
+          <label className="form-label">Team B
+            <select value={teamB} onChange={e => { setTeamB(e.target.value); setWildcardB(false); setMatchEditError(''); }}>
+              <option value="">{matchType === 'Test Match' ? 'No Team' : 'Choose a team'}</option>
+              {matchType !== 'Test Match' && <option value={tbdTeam}>TBD</option>}
+              {data.teams.map(team => <option key={team.number} value={team.number}>{team.number} · {team.name}</option>)}
+            </select>
+          </label>
+          {matchType !== 'Test Match' && <label className="match-wildcard-option">
+            <input type="checkbox" checked={wildcardB} disabled={!teamB || teamB === tbdTeam || editingActiveMatch}
+              onChange={e => setWildcardB(e.target.checked)} /><span>Team B is a wildcard</span>
+          </label>}
+        </div>
+        {matchTbdBlocker({ type: matchType, teamA, teamB }) && <small className="time-input-hint full">
+          Assign teams to the TBD slots before marking this match Ready.
+        </small>}
+        {(wildcardA || wildcardB) && <small className="time-input-hint full">
+          A wildcard plays the match without using one of that team’s scored rounds.
+        </small>}
       </div>
       <div className="modal-actions">
         {kind === 'edit-match' && editMatch && <Button type="button" tone="danger-soft" className="edit-match-delete" onClick={() => setModal(`delete-match:${editMatch.id}`)}>Delete match</Button>}
@@ -1931,7 +1991,11 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
       </div>
     </div>}
     {kind === 'delete-team' && <div className="modal-form"><p className="delete-match-copy">Delete team <b>{deleteTeam?.number} · {deleteTeam?.name}</b>? Its match and award assignments will be cleared.</p><div className="modal-actions"><Button tone="muted" onClick={close}>Cancel</Button><Button tone="danger-soft" disabled={!deleteTeam} onClick={() => { save(p => {
-      let next = { ...p, teams: p.teams.filter(t => t.number !== identifier), matches: p.matches.map(m => ({ ...m, teamA: m.teamA === identifier ? '' : m.teamA, teamB: m.teamB === identifier ? '' : m.teamB })) };
+      let next = { ...p, teams: p.teams.filter(t => t.number !== identifier), matches: p.matches.map(m => ({
+        ...m,
+        ...(m.teamA === identifier ? { teamA: '', wildcardA: false } : {}),
+        ...(m.teamB === identifier ? { teamB: '', wildcardB: false } : {})
+      })) };
       for (const award of p.awards) {
         if (award.team === identifier) next = updateAward(next, award.id, { team: '', secondTeam: '' });
         else if (award.secondTeam === identifier) next = updateAward(next, award.id, { secondTeam: '' });
@@ -1981,10 +2045,10 @@ function Modal({ type, data, now, save, saveConfirmed, saveMatchEdit, close, set
       </div>
     </form>}
     {kind === 'import-schedule' && <form className="modal-form" onSubmit={saveScheduleImport}>
-      <div className="generate-callout"><Icon name="alert" /><span>Use six columns in order (name, type, time, field, team A, team B). Use a field name and team numbers from your event. Include AM or PM in times. Quote values that contain commas.</span></div>
+      <div className="generate-callout"><Icon name="alert" /><span>Use six columns in order (name, type, time, field, team A, team B). Use a field name from your event and a team number or TBD for each team slot. Include AM or PM in times. Quote values that contain commas.</span></div>
       <label className="form-label">Schedule CSV
         <textarea rows="7" value={pasteList} onChange={e => { setPasteList(e.target.value); setScheduleImportError(''); }}
-          placeholder={'"Robot Round 7, rematch", Robot Round, 9:30 AM, Field 1, 01234, 45110'} aria-invalid={!!scheduleImportError}
+          placeholder={'"Robot Round 7, rematch", Robot Round, 9:30 AM, Field 1, 01234, TBD'} aria-invalid={!!scheduleImportError}
           aria-describedby={scheduleImportError ? 'schedule-import-error' : undefined} />
       </label>
       {scheduleImportError && <small className="time-input-error" id="schedule-import-error" role="alert">{scheduleImportError}</small>}
@@ -2117,12 +2181,12 @@ function FieldScreen({ data, save, clock, fieldId, setFieldId, online, streamHea
       </> : <>
         <div className="field-match-context"><span className="match-type-tag">{match.type}</span></div>
         {(isNotReady || ['current', 'next'].includes(field.status)) ? <div className="field-staged-teams" style={{ '--team-ink': inkOn(field.color) }}>
-          <div className="field-staged-team"><span>TEAM {teamById(data, match.teamA)?.number || '—'}</span><strong>{teamById(data, match.teamA)?.name || 'TBD'}</strong></div>
+          <div className="field-staged-team"><span>TEAM {teamById(data, match.teamA)?.number || '—'}</span><strong>{matchLineupName(data, match, 'A', 'TBD')}</strong></div>
           <span className="field-staged-amp" aria-label="and">&amp;</span>
-          <div className="field-staged-team"><span>TEAM {teamById(data, match.teamB)?.number || '—'}</span><strong>{teamById(data, match.teamB)?.name || 'TBD'}</strong></div>
+          <div className="field-staged-team"><span>TEAM {teamById(data, match.teamB)?.number || '—'}</span><strong>{matchLineupName(data, match, 'B', 'TBD')}</strong></div>
         </div> : <div className={`field-countdown ${remaining !== null && remaining <= 30 && field.status === 'running' ? 'countdown-warning' : ''} ${remaining === 0 && field.status === 'running' ? 'countdown-over' : ''}`}><AnimatedClock key={matchClockKey(field)} value={matchReady ? fmt(data.event.matchLength) : field.status === 'countdown' ? fmt(countdown) : field.status === 'running' ? fmt(remaining) : '--:--'} /></div>}
         {bannerText && <div className={`field-status-banner ${bannerClass}`}>{bannerText}</div>}
-        <div className="field-score-row"><div className="field-team"><span>TEAM A</span><b>{teamById(data, match.teamA)?.number || '—'}</b><strong>{teamById(data, match.teamA)?.name || 'TBD'}</strong></div><div className="field-vs">VS</div><div className="field-team"><span>TEAM B</span><b>{teamById(data, match.teamB)?.number || '—'}</b><strong>{teamById(data, match.teamB)?.name || 'TBD'}</strong></div></div>
+        <div className="field-score-row"><div className="field-team"><span>TEAM A</span><b>{teamById(data, match.teamA)?.number || '—'}</b><strong>{matchLineupName(data, match, 'A', 'TBD')}</strong></div><div className="field-vs">VS</div><div className="field-team"><span>TEAM B</span><b>{teamById(data, match.teamB)?.number || '—'}</b><strong>{matchLineupName(data, match, 'B', 'TBD')}</strong></div></div>
         <div className="field-control-bar">{canControl && <>{field.status === 'running' || field.status === 'countdown' ? <Button tone="danger-soft" icon="stop" onClick={() => save(previous => abortMatch(previous, field.id))}>Stop match</Button> : field.status === 'stopped' ? <>{data.audience.currentFieldId === field.id && <Button tone="primary" onClick={() => requestMatchAction(data, save, field.id, 'ready')}>Ready</Button>}<Button tone="muted" onClick={() => save(previous => discardMatch(previous, field.id))}>Discard</Button></> : <Button tone="primary" icon="play" disabled={!matchReady || data.fields.some(isActiveField)} onClick={() => requestMatchAction(data, save, field.id, 'start')}>Start match</Button>}{matchReady && <Button tone="danger-soft" onClick={() => save(previous => unreadyMatch(previous, field.id))}>Un-Ready</Button>}</>}<span>ESC to exit full screen</span><span className="field-connected"><i /> {online ? 'Connected to event server' : 'Waiting for connection'}</span></div>
       </>}
     </div>
@@ -2335,9 +2399,9 @@ function AudiencePreMatch({ data, field, match, next, countdownItem, now, exitin
     <div className="pre-context"><div className="pre-kicker">Up Next:</div></div>
     <div className="pre-match-heading"><h1 className="pre-title">{matchup?.name || 'Next match'}</h1><div className="pre-field">{matchField?.name || 'Field'}</div></div>
     {matchup?.type !== 'Non Break Item' && <>
-      <div className="pre-card pre-a"><div className="pre-team-number">TEAM {teamById(eventData, matchup?.teamA)?.number || matchup?.teamA || '—'}</div><div className="pre-team-name">{teamById(eventData, matchup?.teamA)?.name || 'No Team'}</div></div>
+      <div className="pre-card pre-a"><div className="pre-team-number">TEAM {matchSlotNumber(matchup?.teamA)}</div><div className="pre-team-name">{matchLineupName(eventData, matchup, 'A', 'No Team')}</div></div>
       <div className="pre-team-separator" aria-label="and">&amp;</div>
-      <div className="pre-card pre-b"><div className="pre-team-number">TEAM {teamById(eventData, matchup?.teamB)?.number || matchup?.teamB || '—'}</div><div className="pre-team-name">{teamById(eventData, matchup?.teamB)?.name || 'No Team'}</div></div>
+      <div className="pre-card pre-b"><div className="pre-team-number">TEAM {matchSlotNumber(matchup?.teamB)}</div><div className="pre-team-name">{matchLineupName(eventData, matchup, 'B', 'No Team')}</div></div>
     </>}
     {timerItem || nextItem ? <AudienceEventItem item={timerItem || nextItem} now={now} event={eventData.event} onDeckName={timerItem && timerItem.id !== nextItem?.id ? onDeckTitle(upcoming) : null} /> : upcoming && (
       <div className={`pre-next ${upcoming.kind === 'break' ? 'pre-next-break' : ''}`}
@@ -2345,7 +2409,7 @@ function AudiencePreMatch({ data, field, match, next, countdownItem, now, exitin
         <b className="pre-pill">{upcoming.kind === 'break' ? 'BREAK' : 'ON DECK'}</b>
         <span className="pre-next-name">{upcoming.kind === 'break' ? upcoming.scheduleBreak.title : upcoming.match.name}</span>
         <span className="pre-next-field">{upcoming.kind === 'break' ? `Until ${upcoming.scheduleBreak.endTime}` : fieldById(eventData, upcoming.match.fieldId)?.name}</span><i />
-        <span className="pre-next-teams">{upcoming.kind === 'break' ? `Then ${matchAfterBreak(eventData, upcoming.scheduleBreak)?.name || 'Schedule continues'}` : `${teamById(eventData, upcoming.match.teamA)?.name || upcoming.match.teamA} & ${teamById(eventData, upcoming.match.teamB)?.name || upcoming.match.teamB}`}</span>
+        <span className="pre-next-teams">{upcoming.kind === 'break' ? `Then ${matchAfterBreak(eventData, upcoming.scheduleBreak)?.name || 'Schedule continues'}` : `${matchLineupName(eventData, upcoming.match, 'A', upcoming.match.teamA)} & ${matchLineupName(eventData, upcoming.match, 'B', upcoming.match.teamB)}`}</span>
       </div>
     )}
   </div>;
@@ -2433,8 +2497,8 @@ function AudienceScreen({ data, now, online, preview = false }) {
     <div className={`live ${live.cls}`}>
       <div className="live-tab" style={{ left: -stage.left / stage.scale }}><b>{match?.name || 'Waiting for a match'}</b><span>{field?.name || 'Field'}</span></div>
       <div className="live-bar" style={{ left: -stage.left / stage.scale, right: -stage.left / stage.scale }}>
-        <div className="live-team live-a"><b className="live-team-number">{teamById(data, match?.teamA)?.number || match?.teamA || '—'}</b><span>{teamById(data, match?.teamA)?.name || 'No Team'}</span></div>
-        <div className="live-team live-b"><span>{teamById(data, match?.teamB)?.name || 'No Team'}</span><b className="live-team-number">{teamById(data, match?.teamB)?.number || match?.teamB || '—'}</b></div>
+        <div className="live-team live-a"><b className="live-team-number">{matchSlotNumber(match?.teamA)}</b><span>{matchLineupName(data, match, 'A', 'No Team')}</span></div>
+        <div className="live-team live-b"><span>{matchLineupName(data, match, 'B', 'No Team')}</span><b className="live-team-number">{matchSlotNumber(match?.teamB)}</b></div>
       </div>
       <div className={`live-clock ${timeClass}`} role="timer" aria-label={counting ? 'Match starts in' : 'Time left'}><svg className="live-ring" viewBox="0 0 176 88" aria-hidden="true"><path className="ring-track" d="M8 88A80 80 0 0 1 168 88" /><path className="ring-fill" d="M8 88A80 80 0 0 1 168 88" pathLength="100" strokeDasharray={`${(left * 100).toFixed(2)} 100`} /></svg><AnimatedClock key={matchClockKey(field)} value={fmt(shown)} /></div>
     </div>
@@ -2478,7 +2542,7 @@ function AudienceScreen({ data, now, online, preview = false }) {
     const items = [
       ...data.matches.filter(item => !['done', 'cancelled', 'running', 'countdown'].includes(item.status) && item.id !== activeField?.currentMatch)
         .map(item => ({ id: `match-${item.id}`, name: item.name, time: item.time, order: matchTimeOrder(item), status: item.status,
-          fieldName: item.type === 'Non Break Item' ? null : fieldById(data, item.fieldId)?.name, teams: item.type === 'Non Break Item' ? null : [teamById(data, item.teamA)?.name || 'Unknown team', teamById(data, item.teamB)?.name || 'Unknown team'], color: fieldById(data, item.fieldId)?.color || '#2f6fdd' })),
+          fieldName: item.type === 'Non Break Item' ? null : fieldById(data, item.fieldId)?.name, teams: item.type === 'Non Break Item' ? null : [matchLineupName(data, item, 'A', 'Unknown team'), matchLineupName(data, item, 'B', 'Unknown team')], color: fieldById(data, item.fieldId)?.color || '#2f6fdd' })),
       ...(data.breaks || []).filter(item => !item.startedAt && !item.endedAt && !['done', 'cancelled'].includes(item.status))
         .map(item => ({ id: `break-${item.id}`, name: item.title, time: hasBreakStartTime(item) ? item.startTime : `After ${matchById(data, item.afterMatchId)?.name || 'scheduled match'}`, endTime: `Until ${item.endTime}`, order: breakStartOrder(data, item), status: item.status }))
     ].sort((a, b) => a.order - b.order);

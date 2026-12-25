@@ -96,3 +96,40 @@ test('reordering completed matches cannot swap confirmed attempts or authorize s
     assert.ok(matchResults({ matches }, source).every(row => !row.ready));
   }
 });
+
+test('wildcard appearances leave the team visible without using an attempt or a score', () => {
+  const matches = [
+    { ...match, id: 'all-wildcards', time: '08:45', wildcardA: true, wildcardB: true },
+    { ...match, wildcardA: true },
+    second
+  ];
+  const previouslyConfirmed = new Map([rounds('m1', 2, 1)]);
+  const [later, wildcard] = matchResults({ matches }, source, previouslyConfirmed);
+  assert.deepEqual([later.matchId, wildcard.matchId], ['m2', 'm1']);
+  assert.deepEqual([later.roundA, later.roundB], [1, 2]);
+  assert.deepEqual([wildcard.teamA, wildcard.wildcardA, wildcard.roundA, wildcard.scoreA], ['10', true, null, null]);
+  assert.equal(wildcard.mappedRoundB, null, 'Changing a lineup to a wildcard requires fresh confirmation');
+  assert.equal(wildcard.scoreB, 100);
+  assert.equal(wildcard.ready, false);
+  assert.match(wildcard.reason, /Confirm the scoring round/);
+});
+
+test('the scoring opponent can confirm and publish a single score in a wildcard match', () => {
+  const key = JSON.stringify([match.id, match.teamA, match.teamB, false, true]);
+  const mappings = new Map([[key, { roundA: 1, roundB: null }]]);
+  const [result] = matchResults({ matches: [{ ...match, wildcardB: true }] }, {
+    scores: [{ team: '10', round: 1, score: 100 }, { team: '20', round: 1, score: 400 }]
+  }, mappings);
+  assert.equal(result.ready, true);
+  assert.deepEqual([result.scoreA, result.scoreB], [100, null]);
+  assert.deepEqual([result.highScoreA, result.highScoreB], [false, false], 'The higher unassigned score may belong to another match');
+
+  const [restored] = matchResults({ matches: [match] }, source, mappings);
+  assert.equal(restored.confirmed, false);
+  assert.notEqual(result.version, restored.version);
+});
+
+test('a scheduled TBD match does not claim any inferred Nexus round', () => {
+  const [result] = matchResults({ matches: [{ ...match, teamB: 'TBD', status: 'scheduled' }, second] }, source);
+  assert.deepEqual([result.roundA, result.roundB], [1, 1]);
+});

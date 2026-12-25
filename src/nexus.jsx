@@ -148,19 +148,26 @@ function HighScoreBadge() {
   return <span className="nexus-high-score"><span aria-hidden="true">★</span> Event High Score <span aria-hidden="true">★</span></span>;
 }
 
+const sides = ['A', 'B'];
+const isWildcard = (record, side) => record[`wildcard${side}`] === true;
+const scoredSides = result => sides.filter(side => !isWildcard(result, side));
+const sameLineup = (match, result) => sides.every(side => match[`team${side}`] === result[`team${side}`]
+  && isWildcard(match, side) === isWildcard(result, side));
+
 function ResultTeams({ data, result }) {
   return <div className="nexus-result-teams">
-    {['A', 'B'].map(side => {
+    {sides.map(side => {
       const number = result[`team${side}`];
       const team = data.teams.find(team => team.number === number);
+      const wildcard = isWildcard(result, side);
       return <div className="nexus-result-team" key={side}>
         <div className="nexus-result-identity">
           <b>{number ? `Team ${number}` : `Team ${side}`}</b>
-          <small>Round {result['round' + side]}</small>
-          {result['highScore' + side] && <HighScoreBadge />}
+          <small>{wildcard ? 'Wildcard' : `Round ${result[`round${side}`]}`}</small>
+          {!wildcard && result['highScore' + side] && <HighScoreBadge />}
           {team?.name && <span>{team.name}</span>}
         </div>
-        <strong>{result[`score${side}`] ?? '—'}</strong>
+        <strong>{wildcard ? '—' : result[`score${side}`] ?? '—'}</strong>
       </div>;
     })}
   </div>;
@@ -168,7 +175,8 @@ function ResultTeams({ data, result }) {
 
 export function NexusResultsScene({ data, result, inkOn }) {
   const match = data.matches.find(match => match.id === result.matchId);
-  if (!match || !Number.isFinite(result.scoreA) || !Number.isFinite(result.scoreB)) return null;
+  const scored = scoredSides(result);
+  if (!match || !sameLineup(match, result) || !scored.length || !scored.every(side => Number.isFinite(result[`score${side}`]))) return null;
   // A new match may already be staged on another field.
   const field = data.fields.find(item => item.id === match.fieldId)
     ?? (!match.fieldId && data.fields.length === 1 ? data.fields[0] : null);
@@ -176,17 +184,19 @@ export function NexusResultsScene({ data, result, inkOn }) {
   return <section className="nexus-results-scene" aria-label="Match results"
     style={{ '--result-field': color, '--result-ink': inkOn(color) }}>
     <div className="nexus-matchup">
-      {['A', 'B'].map(side => {
+      {sides.map(side => {
         const number = result['team' + side];
         const team = data.teams.find(item => item.number === number);
+        const wildcard = isWildcard(result, side);
         return <div className="nexus-side" key={side}>
           <article>
-            {result['highScore' + side] && <HighScoreBadge />}
+            {!wildcard && result['highScore' + side] && <HighScoreBadge />}
             <div className="nexus-team-strip">
               <b>{number}</b>
               {team?.name && <h3>{team.name}</h3>}
+              {wildcard && <small className="nexus-wildcard">Wildcard</small>}
             </div>
-            <strong>{result['score' + side]}</strong>
+            <strong>{wildcard ? '—' : result['score' + side]}</strong>
           </article>
         </div>;
       })}
@@ -196,7 +206,9 @@ export function NexusResultsScene({ data, result, inkOn }) {
 
 function RoundMapping({ result, scores, disabled, Button, onMap, onDirty }) {
   const [draft, setDraft] = useState({});
+  const scored = scoredSides(result);
   const selected = side => draft[side] ?? result[`mappedRound${side}`] ?? '';
+  const allSelected = scored.every(side => selected(side));
   function roundsFor(side) {
     const round = result[`round${side}`];
     const scored = scores.filter(score => String(score.team) === String(result[`team${side}`])).map(score => score.round);
@@ -204,14 +216,14 @@ function RoundMapping({ result, scores, disabled, Button, onMap, onDirty }) {
   }
   return <form className="nexus-round-form" onSubmit={async event => {
     event.preventDefault();
-    if (!selected('A') || !selected('B')) return;
-    const round = side => Number(selected(side));
+    if (!allSelected) return;
+    const round = side => isWildcard(result, side) ? null : Number(selected(side));
     if (await onMap({ matchId: result.matchId, version: result.version, roundA: round('A'), roundB: round('B') })) {
       setDraft({});
       onDirty(false);
     }
   }}>
-    {['A', 'B'].map(side => <label className="form-label" key={side}>Team {result[`team${side}`]} round
+    {scored.map(side => <label className="form-label" key={side}>Team {result[`team${side}`]} round
       <select value={selected(side)} disabled={disabled} onChange={event => {
         const value = event.target.value;
         setDraft(previous => ({ ...previous, [side]: value }));
@@ -221,7 +233,9 @@ function RoundMapping({ result, scores, disabled, Button, onMap, onDirty }) {
         {roundsFor(side).map(round => <option key={round} value={round}>Round {round}</option>)}
       </select>
     </label>)}
-    <Button type="submit" tone="muted" disabled={disabled || !selected('A') || !selected('B') || !Object.keys(draft).length}>Confirm both rounds</Button>
+    <Button type="submit" tone="muted" disabled={disabled || !allSelected || !Object.keys(draft).length}>
+      {scored.length === 2 ? 'Confirm both rounds' : 'Confirm round'}
+    </Button>
   </form>;
 }
 
@@ -233,9 +247,10 @@ export function NexusResultsQueue({ Button, data, online, saving, saveConfirmed,
   const matches = new Map(data.matches.map(match => [match.id, match]));
   const results = (status?.results ?? []).filter(result => {
     const match = matches.get(result.matchId);
-    return match?.status === 'done' && match.teamA === result.teamA && match.teamB === result.teamB;
+    return match?.status === 'done' && sameLineup(match, result);
   });
   const selected = results.find(result => result.matchId === selectedId);
+  useEffect(() => setEditing(false), [selected?.matchId, selected?.wildcardA, selected?.wildcardB]);
   const onAir = displayMode === 'results' ? data.audience.result : null;
   const latestOnAir = onAir && results.find(result => result.matchId === onAir.matchId);
   const correction = latestOnAir?.ready && (latestOnAir.scoreA !== onAir.scoreA || latestOnAir.scoreB !== onAir.scoreB
@@ -243,7 +258,7 @@ export function NexusResultsQueue({ Button, data, online, saving, saveConfirmed,
   const updatingOnAir = correction && selected?.matchId === onAir.matchId;
   let blocker = '';
   if (unavailable || status?.stale || !status?.enabled) blocker = 'Verify the Nexus connection or import a current table.';
-  else if (editing) blocker = 'Confirm both round selections before revealing scores.';
+  else if (editing) blocker = 'Confirm the round selections before revealing scores.';
   else if (activeField) blocker = `Audience follows ${activeField.name}.`;
   else if (activeBreak) blocker = 'A break is running.';
   else if (data.audience.awardsMode) blocker = 'Return to matches from Awards mode to reveal scores.';
@@ -285,10 +300,10 @@ export function NexusResultsQueue({ Button, data, online, saving, saveConfirmed,
       <div className="nexus-queue-preview" role="group" aria-label="Private score preview">
         <ResultTeams data={data} result={selected} />
       </div>
-      {!selected.ready && <p className="nexus-status">{selected.reason || 'Both scores must be available before reveal.'}</p>}
-      <details key={selected.matchId} className="nexus-details" open={!selected.confirmed || editing}>
+      {!selected.ready && <p className="nexus-status">{selected.reason || 'Wait for all scoring teams’ scores before revealing.'}</p>}
+      <details key={`${selected.matchId}:${selected.wildcardA}:${selected.wildcardB}`} className="nexus-details" open={!selected.confirmed || editing}>
         <summary>{selected.confirmed ? 'Adjust Nexus rounds' : 'Confirm Nexus rounds'}</summary>
-        <p className="nexus-status">Check each team’s actual attempt against Nexus. Suggested rounds follow schedule order.</p>
+        <p className="nexus-status">Check each scoring team’s actual attempt against Nexus. Suggested rounds follow schedule order.</p>
         <RoundMapping result={selected} scores={status.scores} disabled={disabled || status.stale || unavailable} Button={Button}
           onDirty={setEditing} onMap={payload => perform('map', payload)} />
       </details>

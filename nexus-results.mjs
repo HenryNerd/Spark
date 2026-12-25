@@ -2,10 +2,18 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { StateError } from './database.mjs';
 import { createNexus } from './nexus.mjs';
-import { matchTimeOrder, activeScheduleBreak } from './src/schedule-state.mjs';
+import { matchTimeOrder, activeScheduleBreak, hasTbdTeam } from './src/schedule-state.mjs';
 import { isActiveField } from './src/event-state.mjs';
 
-const identity = match => JSON.stringify([match.id, match.teamA, match.teamB]);
+const sides = ['A', 'B'];
+const scoredSides = match => sides.filter(side => match[`wildcard${side}`] !== true);
+function identity(match) {
+  const pairing = [match.id, match.teamA, match.teamB];
+  if (match.wildcardA === true || match.wildcardB === true) {
+    pairing.push(match.wildcardA === true, match.wildcardB === true);
+  }
+  return JSON.stringify(pairing);
+}
 const scoreKey = (team, round) => JSON.stringify([String(team), round]);
 const validRound = round => Number.isSafeInteger(round) && round > 0;
 
@@ -13,16 +21,25 @@ export function matchResults(state, source, mappings = new Map()) {
   const scores = new Map(source.scores.map(row => [scoreKey(row.team, row.round), row.score]));
   const counts = new Map(), pending = new Set(), used = new Map();
   const rows = [];
-  const matches = state.matches.filter(match => match.type === 'Robot Round')
+  const matches = state.matches.filter(match => match.type === 'Robot Round' && !hasTbdTeam(match))
     .sort((a, b) => matchTimeOrder(a) - matchTimeOrder(b));
   for (const match of matches) {
     const { teamA, teamB } = match;
+    const wildcardA = match.wildcardA === true;
+    const wildcardB = match.wildcardB === true;
+    if (wildcardA && wildcardB) continue;
     const mapping = mappings.get(identity(match));
-    const mappedRoundA = validRound(mapping?.roundA) ? mapping.roundA : null;
-    const mappedRoundB = validRound(mapping?.roundB) ? mapping.roundB : null;
+    const mappedRoundA = !wildcardA && validRound(mapping?.roundA) ? mapping.roundA : null;
+    const mappedRoundB = !wildcardB && validRound(mapping?.roundB) ? mapping.roundB : null;
     const row = { matchId: match.id, teamA, teamB, reason: '', mappedRoundA, mappedRoundB,
-      confirmed: mappedRoundA !== null && mappedRoundB !== null };
-    for (const side of ['A', 'B']) {
+      confirmed: (wildcardA || mappedRoundA !== null) && (wildcardB || mappedRoundB !== null) };
+    for (const side of sides) {
+      if (match[`wildcard${side}`] === true) {
+        row[`wildcard${side}`] = true;
+        row[`round${side}`] = null;
+        row[`score${side}`] = null;
+        continue;
+      }
       const team = match['team' + side];
       const ordinal = (counts.get(team) || 0) + 1;
       counts.set(team, ordinal);
@@ -50,9 +67,10 @@ export function matchResults(state, source, mappings = new Map()) {
   const recordMatch = !unknownTie && rows.find(row => (row.mappedRoundA !== null && row.scoreA === high)
     || (row.mappedRoundB !== null && row.scoreB === high));
   return rows.reverse().map(row => {
+    const participating = scoredSides(row);
     if (source.stale) row.reason ||= 'The Nexus scores are stale. Refresh before showing results.';
-    if (row.scoreA == null || row.scoreB == null) row.reason ||= 'Waiting for published scores.';
-    if (!row.confirmed) row.reason ||= 'Confirm both scoring rounds.';
+    if (participating.some(side => row[`score${side}`] == null)) row.reason ||= 'Waiting for published scores.';
+    if (!row.confirmed) row.reason ||= participating.length === 2 ? 'Confirm both scoring rounds.' : 'Confirm the scoring round.';
     row.ready = !row.reason;
     row.highScoreA = row.ready && row === recordMatch && row.scoreA === high;
     row.highScoreB = row.ready && row === recordMatch && row.scoreB === high;
@@ -140,6 +158,9 @@ export function createNexusResults(db) {
         const match = state?.matches.find(m => m.id === matchId && m.type === 'Robot Round' && m.status === 'done');
         if (!match || ![roundA, roundB].every(n => n === null || validRound(n))) {
           throw new StateError('Select a completed Robot Round and valid scoring rounds.');
+        }
+        if (match.wildcardA === true && roundA !== null || match.wildcardB === true && roundB !== null) {
+          throw new StateError('Wildcard teams do not have a scoring round.');
         }
         const source = status(snapshot);
         if (!source.results.some(row => row.matchId === matchId && row.version === body.version)) {

@@ -135,4 +135,20 @@ test('Nexus scores stay on the Scorekeeper desk until a verified result is revea
   const restored = await getStatus();
   assert.equal(restored.enabled, true);
   assert.deepEqual(restored.results[0], corrected.results[0]);
+
+  base = await json(await save(base, show(restored.results[0])));
+  base = await json(await save(base, { ...base.state, matches: [{ ...base.state.matches[0], wildcardA: true }] }));
+  assert.equal((await read('audience')).state.audience.result, undefined, 'The earlier reveal no longer applies');
+  const wildcard = (await getStatus()).results[0];
+  assert.equal(wildcard.wildcardA, true);
+  assert.equal(wildcard.mappedRoundB, null);
+  const oneRound = { matchId: wildcard.matchId, roundA: null, roundB: 1, version: wildcard.version };
+  assert.equal((await request('/api/nexus/map', { cookie, body: { ...oneRound, roundA: 1 } })).status, 400);
+  const confirmed = await request('/api/nexus/map', { cookie, body: oneRound }).then(json);
+  const scored = confirmed.results[0];
+  assert.equal(scored.ready, true);
+  base = await json(await save(base, show(scored)));
+  const wildcardReveal = await streamResult();
+  assert.deepEqual([wildcardReveal.teamA, wildcardReveal.wildcardA, wildcardReveal.scoreA, wildcardReveal.scoreB],
+    ['101', true, null, 320]);
 });

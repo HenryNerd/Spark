@@ -179,7 +179,9 @@ export class EventDatabase {
           && process.env.SPARK_DISABLE_NEXUS !== '1' && !replaceEvent && !audience.scheduleView && !audience.awardsMode
           && !state.fields.some(isActiveField) && !activeScheduleBreak(state, now)
           && state.matches.some(match => match.id === result?.matchId && match.type === 'Robot Round'
-            && match.status === 'done' && match.teamA === result?.teamA && match.teamB === result?.teamB);
+            && match.status === 'done' && match.teamA === result?.teamA && match.teamB === result?.teamB
+            && (match.wildcardA === true) === (result?.wildcardA === true)
+            && (match.wildcardB === true) === (result?.wildcardB === true));
         if (!visible) state = { ...state, audience: { ...audience, mode: audience.mode === 'results' ? 'blank' : audience.mode } };
       }
       const error = transitionError(replaceEvent ? null : current.state, state);

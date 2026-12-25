@@ -207,6 +207,10 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.nexus-wildcard {
+  font-size: .54em;
+  font-weight: 650;
+}
 .nexus-matchup strong {
   display: block;
   font-size: min(16cqw, 29cqh);
