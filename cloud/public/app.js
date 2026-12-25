@@ -506,7 +506,7 @@ function setupPanel() {
       node('section', { className: 'panel panel-pad' }, panelHeading('Venue handoff'),
         node('p', { className: 'hint' }, edit
           ? 'Give the setup code to the scorekeeper. They can enter it in local Spark to download the event. Once the handoff is confirmed, event edits move to local Spark.'
-          : phase === 'paired' ? 'Local Spark is setting up this event. The cloud draft will become read-only once local Spark confirms.'
+          : phase === 'paired' ? 'Local Spark is setting up this event. The draft is locked while setup finishes.'
             : 'Local Spark owns the event. The volunteer site updates as local changes sync.'),
         edit ? node('div', { className: 'actions extra-actions' },
           button(setupCode ? 'Generate new setup code' : 'Generate setup code', issueSetupCode, { variant: 'primary' }),
