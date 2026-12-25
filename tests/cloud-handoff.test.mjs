@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createCloudServer } from '../cloud/server.mjs';
 import { saveTeam } from '../src/roster-state.mjs';
+import { loadMatch, matchReadyBlockers } from '../src/event-state.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const organizerEmail = 'organizer@example.test';
@@ -83,12 +84,20 @@ test('organizer hands a draft to Spark and delegates queue access while Spark ow
       event: { name: 'Robot Rally', date: '2027-01-17', timeZone: 'America/Chicago', matchLength: 150 },
       fields: [{ id: 'blue', name: 'Blue', color: '#2860cc' }],
       teams: [{ number: '123', name: 'Gearcats' }, { number: '456', name: 'Robo Owls' }],
-      matches: [{ id: 'm1', name: 'Robot Round 1', type: 'Robot Round', time: '9:00 AM', teamA: '123', teamB: '456', fieldId: 'blue' }],
+      matches: [{ id: 'm1', name: 'Robot Round 1', type: 'Robot Round', time: '9:00 AM', teamA: '123', teamB: 'TBD', fieldId: 'blue' }],
       breaks: [],
     };
     await json(cloudUrl, '/api/event', { method: 'PUT', cookie: organizer,
       payload: { draftRevision: draft.draftRevision, plan } });
+    const eventPath = '/api/events/' + draft.eventId;
+    const imported = await json(cloudUrl, eventPath + '/import-csv', { method: 'POST', cookie: organizer,
+      payload: { kind: 'schedule', csv: 'Practice 1,Practice,10:00 AM,Blue,tbd,TBD', draftRevision: draft.draftRevision + 1 } });
+    assert.deepEqual(imported.data.plan.matches.slice(1).map(match => [match.teamA, match.teamB]), [['TBD', 'TBD']]);
     const { data: { code } } = await json(cloudUrl, '/api/setup-code', { method: 'POST', cookie: organizer, payload: {} });
+    const legacy = await json(cloudUrl, '/api/bridge/claim', { method: 'POST', status: 409,
+      payload: { code, credential: randomBytes(32).toString('base64url') } });
+    assert.match(legacy.data.error, /update local spark/i);
+    assert.equal((await json(cloudUrl, '/api/event', { cookie: organizer })).data.phase, 'draft');
 
     venue = await startVenue(join(directory, 'venue.sqlite'));
     const { cookie: keeper } = await json(venue.url, '/api/auth/setup', {
@@ -101,6 +110,10 @@ test('organizer hands a draft to Spark and delegates queue access while Spark ow
     });
     assert.equal(connection.snapshot.state.event.name, 'Robot Rally');
     assert.equal(connection.snapshot.state.matches[0].status, 'scheduled');
+    assert.equal(connection.snapshot.state.matches[0].teamB, 'TBD');
+    assert.equal(connection.snapshot.state.matches[1].teamA, 'TBD');
+    const staged = loadMatch(connection.snapshot.state, 'm1', 'blue');
+    assert.match(matchReadyBlockers(staged, 'blue').join(' '), /TBD/);
     assert.equal(connection.snapshot.state.setup, undefined);
     assert.equal((await fetch(connection.eventUrl)).status, 200, 'Volunteer link serves the sign-in shell');
 
@@ -122,6 +135,8 @@ test('organizer hands a draft to Spark and delegates queue access while Spark ow
     const queuer = await enroll(lead, 'queuer@example.test', 'queuer');
     const view = () => json(cloudUrl, '/api/event', { cookie: queuer }).then(result => result.data);
     assert.equal((await view()).plan.teams[0].number, '123');
+    await json(cloudUrl, '/api/queue', { method: 'PUT', cookie: queuer, status: 409,
+      payload: { matchId: 'm1', teamNumber: 'TBD', present: true } });
     await json(cloudUrl, '/api/queue', { method: 'PUT', cookie: queuer,
       payload: { matchId: 'm1', teamNumber: '123', present: true } });
     await until(online, result => result.checkIns.some(item => item.teamNumber === '123'), 'queue check-in delivery');
@@ -130,6 +145,7 @@ test('organizer hands a draft to Spark and delegates queue access while Spark ow
 
     await stopCloud();
     const state = saveTeam(before.state, { number: '321', name: 'Gearcats' }, '123');
+    state.matches = state.matches.map(match => match.id === 'm1' ? { ...match, teamB: '456', wildcardB: true } : match);
     const { data: updated } = await json(venue.url, '/api/events', { method: 'POST', cookie: keeper,
       payload: { state, generation: before.generation, baseRevision: before.revision, clientId: 'handoff-test', operationId: randomUUID() } });
     assert.equal(updated.state.matches[0].teamA, '321');
@@ -137,6 +153,8 @@ test('organizer hands a draft to Spark and delegates queue access while Spark ow
     await startCloud();
     const synced = await until(view, result => result.plan.teams[0].number === '321', 'renumbering to sync after restart');
     assert.equal(synced.plan.matches[0].teamA, '321');
+    assert.equal(synced.plan.matches[0].teamB, '456');
+    assert.equal(synced.plan.matches[0].wildcardB, true);
     assert.equal(synced.queue.length, 0);
 
     await venue.stop();

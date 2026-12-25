@@ -242,7 +242,7 @@ export function createSparkCloud(database, broadcast) {
     phase = 'connecting';
     note = null;
     try {
-      const claim = await cloudRequest(origin, 'claim', { code, credential: attempt.credential }, null, request.signal);
+      const claim = await cloudRequest(origin, 'claim', { code, credential: attempt.credential, supportsMatchSlots: true }, null, request.signal);
       const currentUser = readUser();
       if (stopped || binding !== attempt || currentUser?.role !== 'Scorekeeper' || currentUser.id !== user.id) {
         throw new StateError('Cloud setup was cancelled. Sign in again and retry.', 403);

@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { cloudPlanFor, importCloudCsv, validateCloudPlan } from '../src/cloud-state.mjs';
 import { freshEvent } from '../src/event-state.mjs';
+import { hasTbdTeam, matchSideIsWildcard, tbdTeam } from '../src/schedule-state.mjs';
 
 const derivePassword = promisify(scrypt);
 const sessionAge = 24 * 60 * 60 * 1000;
@@ -258,7 +259,7 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     draftRevision: current.draft_revision, plan: activePlan(current), queue: queue(current.id),
     lastSyncedAt: current.last_synced_at
   });
-  const queueMatchHasTeam = (match, teamNumber) => match && ['Robot Round', 'Practice'].includes(match.type) &&
+  const queueMatchHasTeam = (match, teamNumber) => teamNumber !== tbdTeam && match && ['Robot Round', 'Practice'].includes(match.type) &&
     (match.teamA === teamNumber || match.teamB === teamNumber);
   const knownQueueMatch = (plan, matchId, teamNumber) => plan.teams.some(team => team.number === teamNumber) &&
     queueMatchHasTeam(plan.matches.find(match => match.id === matchId), teamNumber);
@@ -312,7 +313,7 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     if (req.method !== 'POST') refuse(405, 'Use POST for Spark sync.');
     if (route === '/claim') {
       throttle(req, 'setup');
-      const { code, credential } = await body(req);
+      const { code, credential, supportsMatchSlots } = await body(req);
       if (typeof code !== 'string' || !/^[A-F0-9]{20}$/.test(code) || !validCredential(credential)) {
         refuse(400, 'Enter the setup code and a valid Spark connection credential.');
       }
@@ -327,10 +328,15 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
         }
         const other = eventByCredential.get(connectionHash);
         if (other && other.id !== current.id) refuse(409, 'This Spark connection is already linked to another event.');
+        const plan = setupPlan(current);
+        if (supportsMatchSlots !== true && plan.matches.some(match =>
+          hasTbdTeam(match) || matchSideIsWildcard(match, 'A') || matchSideIsWildcard(match, 'B'))) {
+          refuse(409, 'Update local Spark to download an event with TBD or Wildcard slots.');
+        }
         if (!current.credential_hash) {
           db.prepare('UPDATE cloud_event SET credential_hash=? WHERE id=?').run(connectionHash, current.id);
         }
-        return { eventId: current.id, plan: setupPlan(current), draftRevision: current.draft_revision };
+        return { eventId: current.id, plan, draftRevision: current.draft_revision };
       });
       return reply(res, result);
     }

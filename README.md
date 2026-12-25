@@ -13,7 +13,7 @@ For a host migration, device setup, and a test match rehearsal, follow the [new 
 Install Node.js 22.13 or later. In macOS Terminal, Windows PowerShell, or Command Prompt, open the folder with the downloaded package and run:
 
 ```sh
-npm install -g "./spark-event-ops-2.0.0.tgz"
+npm install -g "./spark-event-ops-2.0.1.tgz"
 spark --version
 ```
 
@@ -165,7 +165,7 @@ Loading a second match keeps the current audience scene and leaves the new match
 
 Run `npm run start` for the database/API server, then `npm run dev` in another terminal. Vite proxies `/api` to the event server on port 4173. Run `npm test` for the event-rule and SQLite persistence checks, and `npm run build` for a production build.
 
-Run `npm pack` to build the downloadable CLI archive. Run `npm run test:package` on macOS and Windows to check a temporary global installation. You can pass an existing archive with `npm run test:package -- ./spark-event-ops-2.0.0.tgz`.
+Run `npm pack` to build the downloadable CLI archive. Run `npm run test:package` on macOS and Windows to check a temporary global installation. You can pass an existing archive with `npm run test:package -- ./spark-event-ops-2.0.1.tgz`.
 
 ## Show Robot Round scores from FLL Nexus
 
@@ -235,7 +235,13 @@ In an event draft, open **Teams → Import CSV** or **Schedule → Import CSV**.
 
 - Teams use two columns (`Team Number,Team Name`). Reusing an existing number updates its name. Team numbers keep leading zeros.
 - Schedule rows use six columns (`Name,Type,Time,Field,Team A,Team B`). Add the fields and import the teams first. Include AM or PM in times, use an existing field name, and keep the team numbers as written in the roster. The import appends to the schedule.
-- Headers are optional. Quote values that contain commas. For a `Non Break Item`, leave the field and both team columns blank.
+- Headers are optional. Quote values that contain commas. Use `TBD` in either team column when its assignment is still open. For a `Non Break Item`, leave the field and both team columns blank.
+
+#### TBD and Wildcard slots
+
+Choose **TBD** for either team on a draft match, or use `TBD` in its CSV row. Install Spark 2.0.1 or later on the venue computer before downloading that schedule. Local Spark can stage the match, but the scorekeeper must assign both TBD slots before marking it Ready or starting it.
+
+In local Spark, edit a match and select **Wildcard** beside either assigned team. The team stays visible and can play. That slot does not count toward the team's match total or Nexus scoring rounds. Its normal assignments elsewhere in the schedule still count. The cloud schedule shows the Wildcard label after sync.
 
 ### Volunteer roles and connection status
 

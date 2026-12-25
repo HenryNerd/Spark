@@ -1,6 +1,6 @@
 import { parseCsv } from './csv-state.mjs';
 import { freshEvent } from './event-state.mjs';
-import { parseScheduleTime, validateScheduleCsvRow, validateScheduleMatch } from './schedule-state.mjs';
+import { parseScheduleTime, tbdTeam, validateScheduleCsvRow, validateScheduleMatch } from './schedule-state.mjs';
 import { validMatchDuration } from './timing-state.mjs';
 
 const teamLimit = 2000;
@@ -9,7 +9,7 @@ const acceptedMatchTypes = new Set(['Robot Round', 'Practice', 'Non Break Item']
 const eventPlanKeys = ['name', 'date', 'timeZone', 'matchLength'];
 const fieldPlanKeys = ['id', 'name', 'color'];
 const teamPlanKeys = ['number', 'name'];
-const matchPlanKeys = ['id', 'name', 'type', 'time', 'fieldId', 'teamA', 'teamB'];
+const matchPlanKeys = ['id', 'name', 'type', 'time', 'fieldId', 'teamA', 'teamB', 'wildcardA', 'wildcardB'];
 const breakPlanKeys = ['id', 'title', 'meal', 'startTime', 'endTime', 'afterMatchId'];
 const pick = (value, keys) => Object.fromEntries(keys.filter(key => Object.hasOwn(value, key)).map(key => [key, value[key]]));
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -76,6 +76,13 @@ export function validateCloudPlan(plan, { live = false } = {}) {
     !validText(match.time, 20) || ![match.fieldId, match.teamA, match.teamB].every(blankOrId))) {
     throw new Error('Each match needs a unique ID, a name, and a supported type.');
   }
+  const roster = new Set(teams.map(team => team.number));
+  if (matches.some(match => ['A', 'B'].some(side => {
+    const wildcard = match['wildcard' + side];
+    const team = match['team' + side];
+    return wildcard !== undefined && typeof wildcard !== 'boolean' ||
+      wildcard === true && (match.type === 'Non Break Item' || team === tbdTeam || !roster.has(team));
+  }))) throw new Error('A Wildcard slot needs an assigned team.');
   if (!live) {
     for (const match of matches) {
       try {

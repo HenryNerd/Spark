@@ -8,6 +8,8 @@ let linkedEvent = eventFromLocation();
 let inviteToken = new URLSearchParams(currentUrl.hash.slice(1)).get('invite');
 if (inviteToken) history.replaceState(null, '', currentUrl.pathname + currentUrl.search);
 
+const tbdTeam = 'TBD';
+
 const roleLabels = {
   organizer: 'Organizer',
   scorekeeper: 'Scorekeeper',
@@ -531,11 +533,12 @@ function panel(title, description, actions, ...contents) {
   return node('section', { className: 'panel' }, panelHeading(title, description, actions), contents);
 }
 
-function teamDisplay(teamNumber) {
+function teamDisplay(teamNumber, wildcard = false) {
+  if (teamNumber === tbdTeam) return tbdTeam;
   const team = eventPlan().teams.find(item => item.number === teamNumber);
   return teamNumber ? node('span', {},
     node('span', { className: 'team-number' }, teamNumber),
-    team?.name ? ` ${team.name}` : '') : '—';
+    team?.name ? ` ${team.name}` : '', wildcard ? node('small', { className: 'match-type' }, 'Wildcard') : null) : '—';
 }
 
 function formatMatchField(id) {
@@ -591,7 +594,7 @@ function schedulePanel() {
       node('span', {}, node('strong', {}, pause ? item.title : item.name),
         node('span', { className: 'match-type' }, pause ? 'Break' : item.type)),
       pause ? '—' : formatMatchField(item.fieldId),
-      pause || !item.teamA ? '—' : node('span', { className: 'lineup' }, teamDisplay(item.teamA), teamDisplay(item.teamB)),
+      pause ? '—' : node('span', { className: 'lineup' }, teamDisplay(item.teamA, item.wildcardA), teamDisplay(item.teamB, item.wildcardB)),
       ...(edit ? [node('div', { className: 'actions' },
         button('Edit', () => pause ? editBreak(item) : editMatch(item), { size: 'small', 'aria-label': `Edit ${pause ? item.title : item.name}` }))] : [])
     ];
@@ -750,10 +753,10 @@ function importCsv(kind) {
   const draftRevision = eventView.draftRevision;
   const hints = teams
     ? 'Use two columns, team number and team name. An optional header is allowed. Matching team numbers update names.'
-    : 'Use six columns, name, type, time, field name, team A, and team B. Include AM or PM. Import teams and add fields first.';
+    : 'Use six columns, name, type, time, field name, team A, and team B. Include AM or PM. Use TBD for an unassigned team. Import teams and add fields first.';
   const example = teams
     ? 'Team Number,Team Name\n1042,Pixel Pioneers\n1187,Gear Gardeners'
-    : 'Name,Type,Time,Field,Team A,Team B\nRobot Round 1,Robot Round,9:00 AM,Field 1,1042,1187';
+    : 'Name,Type,Time,Field,Team A,Team B\nRobot Round 1,Robot Round,9:00 AM,Field 1,1042,TBD';
 
   openEditor(teams ? 'Import team CSV' : 'Import schedule CSV', [
     node('p', { className: 'hint' }, hints),
@@ -875,7 +878,8 @@ function editField(entry) {
 function editMatch(match) {
   const save = draftWriter();
   const { teams, fields } = eventPlan();
-  const teamOptions = [['', 'Choose a team'], ...teams.map(team => [team.number, `${team.number} · ${team.name}`])];
+  const teamOptions = [['', 'Choose a team'], [tbdTeam, 'TBD'],
+    ...teams.filter(team => team.number !== tbdTeam).map(team => [team.number, `${team.number} · ${team.name}`])];
   const assignments = node('div', { className: 'form-grid' },
     selectField('Field', 'fieldId', match?.fieldId, [['', 'Choose a field'], ...fields.map(entry => [entry.id, entry.name])]),
     selectField('Team A', 'teamA', match?.teamA, teamOptions),
@@ -889,9 +893,12 @@ function editMatch(match) {
     assignments
   ], values => save(plan => {
     const next = {
-      id: match?.id || makeId(), name: values.name.trim(), type: values.type, time: localTime(values.time),
+      ...match, id: match?.id || makeId(), name: values.name.trim(), type: values.type, time: localTime(values.time),
       fieldId: values.fieldId || '', teamA: values.teamA || '', teamB: values.teamB || ''
     };
+    for (const side of ['A', 'B']) {
+      if (!next['team' + side] || next['team' + side] === tbdTeam) delete next['wildcard' + side];
+    }
     if (!match) plan.matches.push(next);
     else plan.matches = plan.matches.map(item => item.id === match.id ? next : item);
   }, 'Schedule item saved.'), match ? {
@@ -985,7 +992,7 @@ function queuePanel() {
   if (eventView.phase !== 'live') return panel('Team arrivals', null, null,
     node('p', { className: 'empty' }, 'Team check-ins open after the scorekeeper connects local Spark.'));
   const { matches, teams } = eventPlan();
-  const teamMap = new Map(teams.map(team => [team.number, team.name]));
+  const teamMap = new Map(teams.filter(team => team.number !== tbdTeam).map(team => [team.number, team.name]));
   const eligible = matches.filter(match => ['Robot Round', 'Practice'].includes(match.type)
       && [match.teamA, match.teamB].some(team => teamMap.has(team)))
     .sort((a, b) => scheduleTime(a.time) - scheduleTime(b.time));
@@ -1017,7 +1024,7 @@ function queuePanel() {
         match.fieldId ? [' · ', formatMatchField(match.fieldId)] : null),
       Array.from(new Set([match.teamA, match.teamB])).filter(team => teamMap.has(team)).map(team => {
         const present = groups.get(match.id)?.has(team) || false;
-        return node('div', { className: 'queue-row' }, teamDisplay(team),
+        return node('div', { className: 'queue-row' }, teamDisplay(team, (match.teamA === team ? match.wildcardA : match.wildcardB) === true),
           button(present ? 'Present' : 'Mark present', event => setArrival(event, match, team, !present), {
             variant: present ? 'primary' : '', iconName: present ? 'check' : undefined, 'aria-pressed': String(present),
             'aria-label': 'Team ' + team + ' present for ' + match.name

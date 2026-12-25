@@ -55,6 +55,7 @@ test('downloads once, recovers a lost activation, and publishes committed roster
     let result;
     if (request.url === '/api/bridge/claim') {
       assert.equal(body.code, 'venue-test-code');
+      assert.equal(body.supportsMatchSlots, true);
       assert.match(body.credential, /^[\w-]{43}$/);
       claimCredential = body.credential;
       result = { eventId: 'cloud-event', plan, draftRevision: 4 };
