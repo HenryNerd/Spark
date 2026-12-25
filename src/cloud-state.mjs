@@ -1,7 +1,10 @@
+import { parseCsv } from './csv-state.mjs';
 import { freshEvent } from './event-state.mjs';
-import { parseScheduleTime, validateScheduleMatch } from './schedule-state.mjs';
+import { parseScheduleTime, validateScheduleCsvRow, validateScheduleMatch } from './schedule-state.mjs';
 import { validMatchDuration } from './timing-state.mjs';
 
+const teamLimit = 2000;
+const matchLimit = 5000;
 const acceptedMatchTypes = new Set(['Robot Round', 'Practice', 'Non Break Item']);
 const eventPlanKeys = ['name', 'date', 'timeZone', 'matchLength'];
 const fieldPlanKeys = ['id', 'name', 'color'];
@@ -57,8 +60,8 @@ export function validateCloudPlan(plan, { live = false } = {}) {
     throw new Error('Enter an event name, date, time zone, and match length from 30 to 600 seconds.');
   }
   const fields = readList(plan, 'fields', 100, fieldPlanKeys);
-  const teams = readList(plan, 'teams', 2000, teamPlanKeys);
-  const matches = readList(plan, 'matches', 5000, matchPlanKeys);
+  const teams = readList(plan, 'teams', teamLimit, teamPlanKeys);
+  const matches = readList(plan, 'matches', matchLimit, matchPlanKeys);
   const breaks = readList(plan, 'breaks', 500, breakPlanKeys);
   if (!unique(fields, 'id') || fields.some(field =>
     !validId(field.id) || !validText(field.name, 120, true) || (field.color !== undefined && !/^#[\da-f]{6}$/i.test(field.color)))) {
@@ -91,6 +94,58 @@ export function validateCloudPlan(plan, { live = false } = {}) {
     throw new Error('Give each break a start or linked match and an end time.');
   }
   return { event, fields, teams, matches, breaks };
+}
+
+const csvHeaders = {
+  teams: [['number', 'team', 'teamnumber'], ['name', 'teamname']],
+  schedule: [
+    ['name', 'match', 'matchname', 'item', 'itemname'],
+    ['type', 'matchtype', 'itemtype'],
+    ['time', 'matchtime', 'starttime'],
+    ['field', 'fieldname'],
+    ['teama', 'teamanumber', 'team1', 'team1number'],
+    ['teamb', 'teambnumber', 'team2', 'team2number']
+  ]
+};
+
+function cloudCsvRows(kind, csv) {
+  const columns = csvHeaders[kind];
+  const rows = parseCsv(csv);
+  const first = rows[0]?.cells;
+  if (first?.length === columns.length && first.every((cell, index) =>
+    columns[index].includes(cell.toLowerCase().replace(/[^a-z0-9]/g, '')))) rows.shift();
+  if (!rows.length) throw new Error(kind === 'teams' ? 'Enter at least one team row.' : 'Enter at least one schedule row.');
+  return rows;
+}
+
+export function importCloudCsv(plan, kind, csv, makeId) {
+  if (kind !== 'teams' && kind !== 'schedule') throw new Error('Choose teams or schedule for this CSV import.');
+  const rows = cloudCsvRows(kind, csv);
+  if (kind === 'teams') {
+    const teams = new Map(plan.teams.map(team => [team.number, team]));
+    const numbers = new Set();
+    for (const { row, cells } of rows) {
+      const [number, name] = cells;
+      if (cells.length !== 2) throw new Error(`Row ${row}: Enter two columns for team number and name. Quote names with commas.`);
+      if (!/^\d+$/.test(number) || !validId(number)) throw new Error(`Row ${row}: Enter a team number using digits.`);
+      if (!validText(name, 160, true)) throw new Error(`Row ${row}: Enter a team name up to 160 characters.`);
+      if (numbers.has(number)) throw new Error(`Row ${row}: Team ${number} is already listed in this CSV.`);
+      numbers.add(number);
+      teams.set(number, { number, name });
+      if (teams.size > teamLimit) throw new Error(`Row ${row}: This event can contain up to ${teamLimit} teams.`);
+    }
+    return { plan: { ...plan, teams: [...teams.values()] }, imported: rows.length };
+  }
+  const matches = rows.map(({ row, cells }, index) => {
+    try {
+      const match = validateScheduleCsvRow(plan, cells);
+      if (!acceptedMatchTypes.has(match.type)) throw new Error('Use Robot Round, Practice, or Non Break Item.');
+      if (!validText(match.name, 160, true)) throw new Error('Enter a name up to 160 characters.');
+      if (plan.matches.length + index >= matchLimit) throw new Error(`This event can contain up to ${matchLimit} schedule items.`);
+      return { id: makeId(), ...match };
+    } catch (error) { throw new Error(`Row ${row}: ${error.message}`); }
+  });
+  return { plan: { ...plan, matches: [...plan.matches, ...matches] }, imported: rows.length };
 }
 
 export function eventFromCloudPlan(value) {

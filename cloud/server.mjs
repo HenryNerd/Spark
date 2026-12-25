@@ -6,7 +6,7 @@ import { dirname, extname, join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { cloudPlanFor, validateCloudPlan } from '../src/cloud-state.mjs';
+import { cloudPlanFor, importCloudCsv, validateCloudPlan } from '../src/cloud-state.mjs';
 import { freshEvent } from '../src/event-state.mjs';
 
 const derivePassword = promisify(scrypt);
@@ -14,6 +14,7 @@ const sessionAge = 24 * 60 * 60 * 1000;
 const inviteAge = 7 * sessionAge;
 const setupAge = 30 * 60 * 1000;
 const loginWindow = 5 * 60 * 1000;
+const csvLimit = 512 * 1024;
 const publicRoot = fileURLToPath(new URL('public/', import.meta.url));
 const credentialPattern = /^[A-Za-z0-9_-]{43}$/;
 const validCredential = value => typeof value === 'string' && credentialPattern.test(value);
@@ -233,7 +234,7 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     const current = eventById.get(eventId);
     const role = current && roleForEvent(account, eventId);
     if (!role) refuse(404, 'This event is unavailable.');
-    if (allowed && !allowed.includes(role)) refuse(403, 'Your volunteer role does not have access.');
+    if (allowed && role !== 'organizer' && !allowed.includes(role)) refuse(403, 'Your volunteer role does not have access.');
     return { current, user: { ...account, role }, eventId };
   }
   const sessionCookie = (value, maxAge) =>
@@ -471,6 +472,27 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
       db.prepare('UPDATE cloud_event SET draft_json=?,draft_revision=draft_revision+1 WHERE id=?')
         .run(JSON.stringify(plan), eventId);
       return reply(res, view(eventById.get(eventId), user.role));
+    }
+    if (route === '/import-csv' && method === 'POST') {
+      const { eventId } = requireEvent(req, requestedId, ['organizer']);
+      // A JSON-escaped byte can occupy up to six bytes in the request.
+      const { kind, csv, draftRevision } = await body(req, 6 * csvLimit + 1024);
+      if (kind !== 'teams' && kind !== 'schedule') refuse(400, 'Choose teams or schedule for this CSV import.');
+      if (typeof csv !== 'string') refuse(400, 'Paste CSV text or choose a CSV file.');
+      if (Buffer.byteLength(csv) > csvLimit) refuse(413, 'Use a CSV no larger than 512 KiB.');
+      const saved = transaction(db, () => {
+        const { current, user } = requireEvent(req, eventId, ['organizer']);
+        if (current.credential_hash) refuse(409, 'Spark has already claimed this event. Make changes on the local server after setup.');
+        if (draftRevision !== current.draft_revision) refuse(409, 'The draft changed. Reload it before importing.');
+        let result;
+        try { result = importCloudCsv(activePlan(current), kind, csv, randomUUID); }
+        catch (error) { refuse(400, error.message); }
+        const draft = JSON.stringify(readPlan(result.plan));
+        if (Buffer.byteLength(draft) > 2_000_000 - 1024) refuse(413, 'The event is too large to sync after this import.');
+        db.prepare('UPDATE cloud_event SET draft_json=?,draft_revision=draft_revision+1 WHERE id=?').run(draft, eventId);
+        return { ...view(eventById.get(eventId), user.role), imported: result.imported };
+      });
+      return reply(res, saved);
     }
     if (route === '/setup-code' && ['POST', 'DELETE'].includes(method)) {
       const { current } = requireEvent(req, requestedId, ['organizer']);

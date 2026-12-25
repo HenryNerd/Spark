@@ -28,20 +28,21 @@ export function validateScheduleMatch(state, { name, type, time, fieldId, teamA,
   return { name: name.trim(), type, time: parsed === null ? time : formatScheduleTime(parsed), fieldId, teamA, teamB };
 }
 
+export function validateScheduleCsvRow(state, cells) {
+  if (cells.length !== 6) throw new Error('Enter exactly six columns.');
+  const [name, type, time, fieldName, teamA, teamB] = cells;
+  const fields = fieldName ? state.fields.filter(field => field.name.toLowerCase() === fieldName.toLowerCase()) : [];
+  if (fields.length > 1) throw new Error(`More than one field is named “${fieldName}”. Give each field a distinct name before importing.`);
+  if (fieldName && !fields.length) throw new Error(`Unknown field “${fieldName}”.`);
+  return validateScheduleMatch(state, { name, type, time, fieldId: fields[0]?.id || '', teamA, teamB });
+}
+
 export function importScheduleCsv(state, csv, makeId) {
   const rows = parseCsv(csv);
   if (!rows.length) throw new Error('Enter at least one schedule row.');
   const matches = rows.map(({ row, cells }) => {
-    try {
-      if (cells.length !== 6) throw new Error('Enter exactly six columns.');
-      const [name, type, time, fieldName, teamA, teamB] = cells;
-      const fields = fieldName ? state.fields.filter(field => field.name.toLowerCase() === fieldName.toLowerCase()) : [];
-      if (fields.length > 1) throw new Error(`More than one field is named “${fieldName}”. Give each field a distinct name before importing.`);
-      if (fieldName && !fields.length) throw new Error(`Unknown field “${fieldName}”.`);
-      return validateScheduleMatch(state, { name, type, time, fieldId: fields[0]?.id || '', teamA, teamB });
-    } catch (error) {
-      throw new Error(`Row ${row}: ${error.message}`);
-    }
+    try { return validateScheduleCsvRow(state, cells); }
+    catch (error) { throw new Error(`Row ${row}: ${error.message}`); }
   });
   return matches.map(match => ({ ...match, id: makeId(), status: 'scheduled' }));
 }

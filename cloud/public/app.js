@@ -28,7 +28,8 @@ const icons = {
   people: ['M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M22 21v-2a4 4 0 0 0-3-3.87', 'M13 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0ZM17 3.13a4 4 0 0 1 0 7.75'],
   settings: ['M4 7h3m4 0h9M4 17h9m4 0h3', 'M11 7a2 2 0 1 1-4 0 2 2 0 0 1 4 0Zm6 10a2 2 0 1 1-4 0 2 2 0 0 1 4 0Z'],
   check: ['m5 12 4 4L19 6'],
-  plus: ['M5 12h14m-7-7v14']
+  plus: ['M5 12h14m-7-7v14'],
+  upload: ['M12 16V4m-5 5 5-5 5 5', 'M4 16v4h16v-4']
 };
 const noEvent = 'Ask the organizer for an invitation or choose an event you already have access to.';
 let user = null;
@@ -134,7 +135,7 @@ async function api(path, { method = 'GET', data } = {}) {
 
 const organizer = () => user?.role === 'organizer';
 const eventRole = () => eventView?.role || events.find(event => event.eventId === selectedEventId)?.role;
-const canQueue = () => ['queuer', 'queueLead'].includes(eventRole());
+const canQueue = () => organizer() || ['queuer', 'queueLead'].includes(eventRole());
 const canManageAccess = () => !!eventView && ['organizer', 'scorekeeper', 'queueLead'].includes(eventRole());
 const isDraft = () => eventRole() === 'organizer' && eventView?.phase === 'draft';
 
@@ -578,6 +579,7 @@ function schedulePanel() {
     ...breaks.map(item => ({ item, kind: 'break', at: breakTime(item) }))
   ].sort((a, b) => a.at - b.at);
   const actions = edit ? node('div', { className: 'actions' },
+    button('Import CSV', () => importCsv('schedule'), { iconName: 'upload' }),
     button('Add break', () => editBreak(), { iconName: 'plus' }),
     button('Add match or item', () => editMatch(), { variant: 'primary', iconName: 'plus' })) : null;
   const rows = schedule.map(({ item, kind }) => {
@@ -602,7 +604,9 @@ function teamsPanel() {
   const edit = isDraft();
   const teams = [...eventPlan().teams].sort((a, b) => a.number.localeCompare(b.number, undefined, { numeric: true }));
   return panel('Team roster', edit ? 'Add the teams that will appear in the schedule.' : null,
-    edit ? button('Add team', () => editTeam(), { variant: 'primary', iconName: 'plus' }) : null,
+    edit ? node('div', { className: 'actions' },
+      button('Import CSV', () => importCsv('teams'), { iconName: 'upload' }),
+      button('Add team', () => editTeam(), { variant: 'primary', iconName: 'plus' })) : null,
     table(['Team', 'Name', ...(edit ? ['Actions'] : [])], teams.map(team => [
       node('span', { className: 'team-number' }, team.number), team.name,
       ...(edit ? [node('div', { className: 'actions' }, button('Edit', () => editTeam(team),
@@ -736,6 +740,46 @@ function openEditor(title, fields, onSave, remove, { submitText = 'Save changes'
   document.body.append(dialog);
   dialog.showModal();
   return form;
+}
+
+const csvByteLimit = 512 * 1024;
+
+function importCsv(kind) {
+  const teams = kind === 'teams';
+  const id = selectedEventId;
+  const draftRevision = eventView.draftRevision;
+  const hints = teams
+    ? 'Use two columns, team number and team name. An optional header is allowed. Matching team numbers update names.'
+    : 'Use six columns, name, type, time, field name, team A, and team B. Include AM or PM. Import teams and add fields first.';
+  const example = teams
+    ? 'Team Number,Team Name\n1042,Pixel Pioneers\n1187,Gear Gardeners'
+    : 'Name,Type,Time,Field,Team A,Team B\nRobot Round 1,Robot Round,9:00 AM,Field 1,1042,1187';
+
+  openEditor(teams ? 'Import team CSV' : 'Import schedule CSV', [
+    node('p', { className: 'hint' }, hints),
+    field('CSV file', 'file', null, { type: 'file', accept: '.csv,text/csv' }),
+    node('label', {}, 'Or paste CSV',
+      node('textarea', { name: 'csv', rows: 6, placeholder: example, spellcheck: 'false', className: 'csv-input' }))
+  ], async ({ file, csv: pasted }) => {
+    const hasFile = Boolean(file?.name);
+    const hasPasted = Boolean(pasted.trim());
+    if (hasFile && hasPasted) throw new Error('Choose a CSV file or paste CSV text for this import.');
+    if (!hasFile && !hasPasted) throw new Error('Choose a CSV file or paste CSV text.');
+    if (hasFile && file.size > csvByteLimit) throw new Error('Choose a CSV file up to 512 KiB.');
+    let csv = pasted;
+    if (hasFile) {
+      try { csv = await file.text(); }
+      catch { throw new Error('Could not read the CSV file.'); }
+    }
+    if (new TextEncoder().encode(csv).length > csvByteLimit) throw new Error('Use up to 512 KiB of CSV text.');
+    if (!isDraft() || id !== selectedEventId || draftRevision !== eventView.draftRevision) {
+      throw new Error('The event changed. Close this form and open it again.');
+    }
+    const result = await write(() => eventApi('/import-csv', { method: 'POST', data: { kind, csv, draftRevision } }));
+    latestEvent(result);
+    const unit = teams ? 'team' : 'schedule item';
+    setMessage(`Imported ${result.imported} ${unit}${result.imported === 1 ? '' : 's'}.`);
+  }, null, { submitText: 'Import CSV' });
 }
 
 function draftWriter() {

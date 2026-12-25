@@ -20,7 +20,7 @@ h1 { font-size: clamp(1.6rem, 4vw, 2.1rem); line-height: 1.15; letter-spacing: -
 h2 { font-size: 1.08rem; line-height: 1.35; letter-spacing: -.02em; }
 p { overflow-wrap: anywhere; }
 a { color: #166c51; }
-button, input, select { font: inherit; }
+button, input, select, textarea { font: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 3px solid #61d9b5; outline-offset: 3px; }
 button:disabled { opacity: .6; cursor: not-allowed; }
@@ -80,8 +80,9 @@ button:disabled { opacity: .6; cursor: not-allowed; }
 .form-stack { display: grid; gap: 13px; }
 .form-wide { grid-column: 1 / -1; }
 label { display: grid; gap: 5px; font-weight: 600; font-size: .82rem; color: #405148; min-width: 0; }
-input, select { min-height: 39px; width: 100%; padding: 7px 9px; border: 1px solid #d7dfd9; border-radius: 8px; color: var(--ink); background: white; font-size: .93rem; min-width: 0; }
+input, select, textarea { min-height: 39px; width: 100%; padding: 7px 9px; border: 1px solid #d7dfd9; border-radius: 8px; color: var(--ink); background: white; font-size: .93rem; min-width: 0; }
 input[readonly] { background: var(--wash); }
+.csv-input { resize: vertical; font-family: var(--mono); }
 .input-actions { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
 .input-actions label { flex: 1 1 230px; }
 .status { display: inline-flex; align-items: center; gap: 6px; padding: 2px 7px; border: 1px solid #dfe6e0; background: #f1f5f2; color: #46574e; border-radius: 5px; letter-spacing: .02em; font: 500 .74rem/1.45 var(--mono); white-space: nowrap; }

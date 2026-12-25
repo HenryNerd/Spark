@@ -120,7 +120,7 @@ test('scorekeepers can delegate queue leads and each lead manages only their own
   const checkIn = { matchId: 'match', teamNumber: '101', present: true };
   await request('/queue', { method: 'PUT', json: checkIn, headers: scorekeeper, status: 403 });
   await request('/queue', { method: 'PUT', json: { ...checkIn, teamNumber: '103' }, headers: queued, status: 409 });
-  await request('/queue', { method: 'PUT', json: checkIn, headers: queued });
+  await request('/queue', { method: 'PUT', json: checkIn, headers: organizer });
   await request('/queue', { method: 'PUT', json: checkIn, headers: queued });
   const sync = await request('/bridge/sync', { json: base, headers: bridge });
   assert.equal(sync.data.queue.length, 1);
@@ -228,4 +228,70 @@ test('upgrading a single-event database preserves its venue pairing, check-ins, 
   const reopened = await cloud(t, dbPath, false);
   assert.equal((await reopened.request('/events', { headers: organizer })).data.events.length, 2);
   assert.deepEqual((await reopened.request(scoped + '/event', { headers: queuer })).data.queue, migrated.queue);
+});
+
+test('draft CSV import saves valid teams and schedule items together and leaves failed imports untouched', async t => {
+  const { request } = await cloud(t);
+  const organizer = { cookie: (await request('/login', {
+    json: { email: 'organizer@example.test', password: accountPassword }
+  })).cookie };
+  const first = (await request('/events', { headers: organizer })).data.events[0].eventId;
+  const other = (await request('/events', { json: { name: 'Other event' }, headers: organizer, status: 201 })).data;
+  const event = id => '/events/' + id + '/event';
+  const importCsv = (kind, csv, draftRevision, { id = first, headers = organizer, status = 200 } = {}) =>
+    request('/events/' + id + '/import-csv', { json: { kind, csv, draftRevision }, headers, status });
+  await request(event(first), { method: 'PUT', json: { draftRevision: 0, plan }, headers: organizer });
+
+  const teams = (await importCsv('teams', '\uFEFFTeam Number,Team Name\r\n0104,"Gears, Inc."\r\n101,New Name', 1)).data;
+  assert.equal(teams.imported, 2);
+  assert.equal(teams.draftRevision, 2);
+  assert.deepEqual(teams.plan.teams, [
+    { number: '101', name: 'New Name' }, ...plan.teams.slice(1), { number: '0104', name: 'Gears, Inc.' }
+  ]);
+  assert.deepEqual(teams.plan.matches, plan.matches);
+
+  const schedule = (await importCsv('schedule', [
+    'Name,Type,Time,Field,Team A,Team B',
+    '"Practice 1, extra",Practice,9:15 am,field 1,0104,101',
+    'Introductions,Non Break Item,9:10 AM,,,'
+  ].join('\n'), 2)).data;
+  assert.equal(schedule.imported, 2);
+  assert.equal(schedule.draftRevision, 3);
+  assert.deepEqual(schedule.plan.matches[0], plan.matches[0]);
+  assert.deepEqual(schedule.plan.matches.slice(1).map(({ id, ...match }) => match), [
+    { name: 'Practice 1, extra', type: 'Practice', time: '9:15 AM', fieldId: 'field', teamA: '0104', teamB: '101' },
+    { name: 'Introductions', type: 'Non Break Item', time: '9:10 AM', fieldId: '', teamA: '', teamB: '' }
+  ]);
+  assert.equal(new Set(schedule.plan.matches.map(match => match.id)).size, 3);
+
+  const invalidTeams = await importCsv('teams', 'Number,Name\n105,"Two\nlines"\n105,Duplicate', 3, { status: 400 });
+  assert.match(invalidTeams.data.error, /^Row 4: Team 105/);
+  const invalidSchedule = await importCsv('schedule',
+    'Check-in,Non Break Item,9:00 AM,,,\nUnknown,Practice,10:00 AM,Field 1,999,101', 3, { status: 400 });
+  assert.match(invalidSchedule.data.error, /^Row 2: Choose Team A/);
+  const testMatch = await importCsv('schedule', 'Test,Test Match,10:00 AM,Field 1,101,102', 3, { status: 400 });
+  assert.match(testMatch.data.error, /^Row 1: Use Robot Round/);
+  await importCsv('teams', '555,Stale', 2, { status: 409 });
+  await importCsv('teams', '101,' + 'é'.repeat(262145), 3, { status: 413 });
+  await importCsv('teams', '555,Anonymous', 3, { headers: {}, status: 401 });
+
+  const invitation = (await request('/events/' + first + '/invites', {
+    json: { email: 'volunteer@example.test', role: 'volunteer' }, headers: organizer, status: 201
+  })).data;
+  const volunteer = { cookie: (await request('/invites/accept', {
+    json: { token: invitation.token, password: accountPassword }
+  })).cookie };
+  await importCsv('teams', '555,Volunteer', 3, { headers: volunteer, status: 403 });
+  await importCsv('teams', '555,Other event', 0, { id: other.eventId, headers: volunteer, status: 404 });
+  assert.deepEqual((await request(event(other.eventId), { headers: organizer })).data, other);
+  const { imported, ...beforeFailures } = schedule;
+  assert.deepEqual((await request(event(first), { headers: organizer })).data, beforeFailures);
+
+  const { code } = (await request('/events/' + first + '/setup-code', { json: {}, headers: organizer })).data;
+  await request('/bridge/claim', { json: { code, credential: randomBytes(32).toString('base64url') } });
+  await importCsv('teams', '555,Locked draft', 3, { status: 409 });
+  const locked = (await request(event(first), { headers: organizer })).data;
+  assert.equal(locked.phase, 'paired');
+  assert.equal(locked.draftRevision, 3);
+  assert.deepEqual(locked.plan, schedule.plan);
 });
