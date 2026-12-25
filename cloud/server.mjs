@@ -88,49 +88,86 @@ function createTables(db) {
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = FULL;
     PRAGMA busy_timeout = 5000;
-    CREATE TABLE IF NOT EXISTS cloud_event (
-      slot INTEGER PRIMARY KEY CHECK (slot = 1),
-      id TEXT NOT NULL UNIQUE,
-      draft_revision INTEGER NOT NULL DEFAULT 0,
-      draft_json TEXT NOT NULL CHECK (json_valid(draft_json)),
-      setup_hash TEXT,
-      setup_expires_at INTEGER,
-      credential_hash TEXT,
-      generation TEXT,
-      revision INTEGER,
-      plan_json TEXT CHECK (plan_json IS NULL OR json_valid(plan_json)),
-      last_synced_at INTEGER
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS cloud_users (
-      id TEXT PRIMARY KEY,
-      email TEXT NOT NULL UNIQUE,
-      role TEXT NOT NULL CHECK (role IN ('organizer','scorekeeper','queueLead','queuer','volunteer')),
-      salt TEXT NOT NULL,
-      password_hash TEXT NOT NULL,
-      invited_by TEXT,
-      disabled_at INTEGER
-    ) STRICT;
-    CREATE UNIQUE INDEX IF NOT EXISTS cloud_one_organizer ON cloud_users(role) WHERE role = 'organizer';
-    CREATE TABLE IF NOT EXISTS cloud_sessions (
-      token_hash TEXT PRIMARY KEY,
-      user_id TEXT NOT NULL REFERENCES cloud_users(id),
-      expires_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS cloud_invites (
-      id TEXT PRIMARY KEY,
-      email TEXT NOT NULL UNIQUE,
-      role TEXT NOT NULL CHECK (role IN ('scorekeeper','queueLead','queuer','volunteer')),
-      token_hash TEXT NOT NULL UNIQUE,
-      invited_by TEXT NOT NULL REFERENCES cloud_users(id),
-      expires_at INTEGER NOT NULL
-    ) STRICT;
-    CREATE TABLE IF NOT EXISTS cloud_queue (
-      match_id TEXT NOT NULL,
-      team_number TEXT NOT NULL,
-      updated_at INTEGER NOT NULL,
-      PRIMARY KEY (match_id, team_number)
-    ) STRICT;
   `);
+  transaction(db, () => {
+    const legacy = db.prepare("SELECT 1 FROM pragma_table_info('cloud_event') WHERE name = 'slot'").get();
+    if (legacy) db.exec(`
+      ALTER TABLE cloud_event RENAME TO cloud_event_single;
+      ALTER TABLE cloud_invites RENAME TO cloud_invites_single;
+      ALTER TABLE cloud_queue RENAME TO cloud_queue_single;
+    `);
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS cloud_event (
+        id TEXT PRIMARY KEY,
+        draft_revision INTEGER NOT NULL DEFAULT 0,
+        draft_json TEXT NOT NULL CHECK (json_valid(draft_json)),
+        setup_hash TEXT UNIQUE,
+        setup_expires_at INTEGER,
+        credential_hash TEXT UNIQUE,
+        generation TEXT,
+        revision INTEGER,
+        plan_json TEXT CHECK (plan_json IS NULL OR json_valid(plan_json)),
+        last_synced_at INTEGER
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS cloud_users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        role TEXT NOT NULL CHECK (role IN ('organizer','scorekeeper','queueLead','queuer','volunteer')),
+        salt TEXT NOT NULL,
+        password_hash TEXT NOT NULL,
+        invited_by TEXT,
+        disabled_at INTEGER
+      ) STRICT;
+      CREATE UNIQUE INDEX IF NOT EXISTS cloud_one_organizer ON cloud_users(role) WHERE role = 'organizer';
+      CREATE TABLE IF NOT EXISTS cloud_sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES cloud_users(id),
+        expires_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS cloud_memberships (
+        event_id TEXT NOT NULL REFERENCES cloud_event(id),
+        user_id TEXT NOT NULL REFERENCES cloud_users(id),
+        role TEXT NOT NULL CHECK (role IN ('scorekeeper','queueLead','queuer','volunteer')),
+        invited_by TEXT REFERENCES cloud_users(id),
+        PRIMARY KEY (event_id, user_id)
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS cloud_memberships_by_user ON cloud_memberships(user_id, event_id);
+      CREATE TABLE IF NOT EXISTS cloud_invites (
+        id TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL REFERENCES cloud_event(id),
+        email TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('scorekeeper','queueLead','queuer','volunteer')),
+        token_hash TEXT NOT NULL UNIQUE,
+        invited_by TEXT NOT NULL REFERENCES cloud_users(id),
+        expires_at INTEGER NOT NULL,
+        UNIQUE (event_id, email)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS cloud_queue (
+        event_id TEXT NOT NULL REFERENCES cloud_event(id),
+        match_id TEXT NOT NULL,
+        team_number TEXT NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (event_id, match_id, team_number)
+      ) STRICT;
+    `);
+    if (legacy) db.exec(`
+      INSERT INTO cloud_event SELECT id,draft_revision,draft_json,setup_hash,setup_expires_at,
+        credential_hash,generation,revision,plan_json,last_synced_at FROM cloud_event_single;
+      INSERT INTO cloud_memberships SELECT e.id,u.id,u.role,u.invited_by
+        FROM cloud_event_single e CROSS JOIN cloud_users u
+        WHERE u.role != 'organizer' AND u.disabled_at IS NULL;
+      INSERT INTO cloud_invites SELECT i.id,e.id,i.email,i.role,i.token_hash,i.invited_by,i.expires_at
+        FROM cloud_event_single e CROSS JOIN cloud_invites_single i;
+      INSERT INTO cloud_queue SELECT e.id,q.match_id,q.team_number,q.updated_at
+        FROM cloud_event_single e CROSS JOIN cloud_queue_single q;
+      DROP TABLE cloud_queue_single;
+      DROP TABLE cloud_invites_single;
+      DROP TABLE cloud_event_single;
+    `);
+    db.prepare(`INSERT INTO cloud_event (id,draft_json) SELECT ?,?
+      WHERE NOT EXISTS (SELECT 1 FROM cloud_event)`)
+      .run(randomUUID(), JSON.stringify(cloudPlanFor(freshEvent())));
+  });
 }
 
 export async function createCloudServer({ dbPath, organizerEmail, organizerPassword, origin } = {}) {
@@ -145,8 +182,6 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
   const db = new DatabaseSync(dbPath);
   try {
     createTables(db);
-    db.prepare('INSERT OR IGNORE INTO cloud_event (slot,id,draft_json) VALUES (1,?,?)')
-      .run(randomUUID(), JSON.stringify(cloudPlanFor(freshEvent())));
     if (!db.prepare("SELECT 1 FROM cloud_users WHERE role = 'organizer'").get()) {
       const email = normalizeEmail(organizerEmail);
       if (!email || !validPassword(organizerPassword)) {
@@ -158,21 +193,49 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     }
   } catch (error) { db.close(); throw error; }
 
-  const head = db.prepare('SELECT * FROM cloud_event WHERE slot = 1');
-  const selectQueue = db.prepare('SELECT match_id AS matchId, team_number AS teamNumber, 1 AS present, updated_at AS updatedAt FROM cloud_queue ORDER BY match_id,team_number');
-  const deleteQueue = db.prepare('DELETE FROM cloud_queue WHERE match_id = ? AND team_number = ?');
+  const eventById = db.prepare('SELECT * FROM cloud_event WHERE id = ?');
+  const eventByCode = db.prepare('SELECT * FROM cloud_event WHERE setup_hash = ?');
+  const eventByCredential = db.prepare('SELECT id FROM cloud_event WHERE credential_hash = ?');
+  const selectQueue = db.prepare(`SELECT match_id AS matchId, team_number AS teamNumber, 1 AS present,
+    updated_at AS updatedAt FROM cloud_queue WHERE event_id = ? ORDER BY match_id,team_number`);
+  const deleteQueue = db.prepare('DELETE FROM cloud_queue WHERE event_id = ? AND match_id = ? AND team_number = ?');
+  const memberRole = db.prepare('SELECT role FROM cloud_memberships WHERE event_id = ? AND user_id = ?');
   const sessionUser = db.prepare(`SELECT u.* FROM cloud_users u JOIN cloud_sessions s ON s.user_id = u.id
     WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled_at IS NULL`);
+  const eventSummaryColumns = `e.id AS eventId,
+    json_extract(coalesce(e.plan_json,e.draft_json),'$.event.name') AS name,
+    json_extract(coalesce(e.plan_json,e.draft_json),'$.event.date') AS date,
+    CASE WHEN e.generation IS NOT NULL THEN 'live'
+      WHEN e.credential_hash IS NOT NULL THEN 'paired' ELSE 'draft' END AS phase`;
+  const allEvents = db.prepare(`SELECT ${eventSummaryColumns}, 'organizer' AS role FROM cloud_event e`);
+  const memberEvents = db.prepare(`SELECT ${eventSummaryColumns}, m.role
+    FROM cloud_memberships m JOIN cloud_event e ON e.id = m.event_id WHERE m.user_id = ?`);
   const getUser = req => {
     const value = cookieValue(req);
     return validCredential(value) ? sessionUser.get(digest(value), Date.now()) : null;
   };
-  const requireUser = (req, allowed) => {
+  const requireUser = req => {
     const user = getUser(req);
     if (!user) refuse(401, 'Sign in to use Spark Cloud.');
-    if (allowed && !allowed.includes(user.role)) refuse(403, 'Your volunteer role does not have access.');
     return user;
   };
+  const identity = user => user && actor({ ...user, role: user.role === 'organizer' ? 'organizer' : 'volunteer' });
+  const roleForEvent = (user, eventId) => user.role === 'organizer' ? 'organizer' : memberRole.get(eventId, user.id)?.role;
+  const eventsForUser = user => user.role === 'organizer' ? allEvents.all() : memberEvents.all(user.id);
+  function requireEvent(req, eventId, allowed) {
+    const account = requireUser(req);
+    if (!eventId) {
+      const accessible = eventsForUser(account);
+      if (accessible.length > 1) refuse(409, 'Choose an event first.');
+      if (!accessible.length) refuse(404, 'This event is unavailable.');
+      eventId = accessible[0].eventId;
+    }
+    const current = eventById.get(eventId);
+    const role = current && roleForEvent(account, eventId);
+    if (!role) refuse(404, 'This event is unavailable.');
+    if (allowed && !allowed.includes(role)) refuse(403, 'Your volunteer role does not have access.');
+    return { current, user: { ...account, role }, eventId };
+  }
   const sessionCookie = (value, maxAge) =>
     `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secureCookie}`;
   const createSession = user => {
@@ -187,26 +250,27 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     res.end(JSON.stringify(data));
   }
   const activePlan = current => JSON.parse(current.plan_json || current.draft_json);
-  const queue = () => selectQueue.all().map(item => ({ ...item, present: true }));
-  const view = current => ({
-    eventId: current.id, phase: current.generation ? 'live' : current.credential_hash ? 'paired' : 'draft',
-    draftRevision: current.draft_revision, plan: activePlan(current), queue: queue(),
+  const queue = eventId => selectQueue.all(eventId).map(item => ({ ...item, present: true }));
+  const phase = current => current.generation ? 'live' : current.credential_hash ? 'paired' : 'draft';
+  const view = (current, role) => ({
+    eventId: current.id, phase: phase(current), role,
+    draftRevision: current.draft_revision, plan: activePlan(current), queue: queue(current.id),
     lastSyncedAt: current.last_synced_at
   });
   const queueMatchHasTeam = (match, teamNumber) => match && ['Robot Round', 'Practice'].includes(match.type) &&
     (match.teamA === teamNumber || match.teamB === teamNumber);
   const knownQueueMatch = (plan, matchId, teamNumber) => plan.teams.some(team => team.number === teamNumber) &&
     queueMatchHasTeam(plan.matches.find(match => match.id === matchId), teamNumber);
-  function clearChangedQueue(previous, next) {
+  function clearChangedQueue(eventId, previous, next) {
     const oldMatches = new Map(previous.matches.map(match => [match.id, match]));
     const newMatches = new Map(next.matches.map(match => [match.id, match]));
     const newTeams = new Set(next.teams.map(team => team.number));
-    for (const item of selectQueue.all()) {
+    for (const item of selectQueue.all(eventId)) {
       const before = oldMatches.get(item.matchId);
       const after = newMatches.get(item.matchId);
       if (!newTeams.has(item.teamNumber) || !queueMatchHasTeam(after, item.teamNumber) || !before ||
           ['teamA', 'teamB', 'fieldId', 'type'].some(key => before[key] !== after[key])) {
-        deleteQueue.run(item.matchId, item.teamNumber);
+        deleteQueue.run(eventId, item.matchId, item.teamNumber);
       }
     }
   }
@@ -252,30 +316,35 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
         refuse(400, 'Enter the setup code and a valid Spark connection credential.');
       }
       const result = transaction(db, () => {
-        const current = head.get();
-        const codeHash = digest(code);
+        const current = eventByCode.get(digest(code));
         const connectionHash = digest(credential);
-        if (codeHash !== current.setup_hash || (!current.credential_hash && Date.now() >= current.setup_expires_at)) {
+        if (!current || (!current.credential_hash && Date.now() >= current.setup_expires_at)) {
           refuse(401, 'The setup code is invalid or expired. Ask the organizer for a new code.');
         }
         if (current.credential_hash && connectionHash !== current.credential_hash) {
           refuse(409, 'This setup code was already claimed by another Spark server.');
         }
-        if (!current.credential_hash) db.prepare('UPDATE cloud_event SET credential_hash=? WHERE slot=1').run(connectionHash);
+        const other = eventByCredential.get(connectionHash);
+        if (other && other.id !== current.id) refuse(409, 'This Spark connection is already linked to another event.');
+        if (!current.credential_hash) {
+          db.prepare('UPDATE cloud_event SET credential_hash=? WHERE id=?').run(connectionHash, current.id);
+        }
         return { eventId: current.id, plan: setupPlan(current), draftRevision: current.draft_revision };
       });
       return reply(res, result);
     }
     if (!['/activate', '/sync'].includes(route)) refuse(404, 'Spark sync route not found.');
     const credential = bearerValue(req);
-    if (!credential || digest(credential) !== head.get().credential_hash) refuse(401, 'Spark is not connected to this event.');
+    const connectionHash = credential && digest(credential);
+    const connection = connectionHash && eventByCredential.get(connectionHash);
+    if (!connection) refuse(401, 'Spark is not connected to this event.');
     const { eventId, generation, revision, plan } = await body(req, 2 * 1024 * 1024);
     if (typeof generation !== 'string' || !generation || generation.length > 128 || !validRevision(revision)) {
       refuse(400, 'Send a valid event generation and confirmed revision.');
     }
     const result = transaction(db, () => {
-      const current = head.get();
-      if (digest(credential) !== current.credential_hash) refuse(401, 'Spark is not connected to this event.');
+      const current = eventById.get(connection.id);
+      if (connectionHash !== current?.credential_hash) refuse(401, 'Spark is not connected to this event.');
       if (eventId !== current.id || current.generation && current.generation !== generation) {
         refuse(409, 'This Spark database does not match the online event.');
       }
@@ -284,11 +353,11 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
       const now = Date.now();
       if (!current.generation || revision > current.revision) {
         const next = readPlan(plan, { live: true });
-        clearChangedQueue(activePlan(current), next);
-        db.prepare('UPDATE cloud_event SET generation=?,revision=?,plan_json=?,last_synced_at=? WHERE slot=1')
-          .run(generation, revision, JSON.stringify(next), now);
-      } else db.prepare('UPDATE cloud_event SET last_synced_at=? WHERE slot=1').run(now);
-      return { eventId: current.id, revision, queue: queue() };
+        clearChangedQueue(current.id, activePlan(current), next);
+        db.prepare('UPDATE cloud_event SET generation=?,revision=?,plan_json=?,last_synced_at=? WHERE id=?')
+          .run(generation, revision, JSON.stringify(next), now, current.id);
+      } else db.prepare('UPDATE cloud_event SET last_synced_at=? WHERE id=?').run(now, current.id);
+      return { eventId: current.id, revision, queue: queue(current.id) };
     });
     return reply(res, result);
   }
@@ -298,7 +367,7 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     if (path.startsWith('/api/bridge/')) return handleBridge(req, res, path.slice('/api/bridge'.length));
     if (!['GET', 'HEAD'].includes(method)) browserMutation(req);
     if (path === '/api/health' && method === 'GET') return reply(res, { ok: true });
-    if (path === '/api/session' && method === 'GET') return reply(res, { user: actor(getUser(req)) });
+    if (path === '/api/session' && method === 'GET') return reply(res, { user: identity(getUser(req)) });
     if (path === '/api/login' && method === 'POST') {
       throttle(req, 'login', 600);
       const input = await body(req);
@@ -311,7 +380,7 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
           !db.prepare('SELECT id FROM cloud_users WHERE id=? AND disabled_at IS NULL').get(user.id)) {
         refuse(401, 'The email or password is incorrect.');
       }
-      return reply(res, { user: actor(user) }, 200, { 'set-cookie': createSession(user) });
+      return reply(res, { user: identity(user) }, 200, { 'set-cookie': createSession(user) });
     }
     if (path === '/api/logout' && method === 'POST') {
       const value = cookieValue(req);
@@ -324,127 +393,169 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
       if (!validCredential(input.token) || !validPassword(input.password)) {
         refuse(400, 'Use a valid invitation and a password of 12 to 256 characters.');
       }
-      const find = db.prepare(`SELECT i.* FROM cloud_invites i JOIN cloud_users u ON i.invited_by = u.id
+      const find = db.prepare(`SELECT i.*, u.role AS account_role FROM cloud_invites i
+        JOIN cloud_users u ON i.invited_by = u.id
         WHERE i.token_hash=? AND i.expires_at>? AND u.disabled_at IS NULL`);
       const hashValue = digest(input.token);
-      if (!find.get(hashValue, Date.now())) refuse(404, 'This invitation is unavailable. Ask for a new invitation.');
-      const { salt, hash } = await usePasswordCheck(() => passwordRecord(input.password));
-      const user = transaction(db, () => {
+      function pendingInvite() {
         const invite = find.get(hashValue, Date.now());
-        if (!invite) refuse(404, 'This invitation is unavailable. Ask for a new invitation.');
-        const previous = db.prepare('SELECT * FROM cloud_users WHERE email=?').get(invite.email);
-        if (previous && !previous.disabled_at) refuse(409, 'This email already has a Spark Cloud account.');
-        const record = { id: previous?.id || randomUUID(), email: invite.email, role: invite.role };
-        db.prepare(`INSERT INTO cloud_users (id,email,role,salt,password_hash,invited_by)
-          VALUES (?,?,?,?,?,?) ON CONFLICT(email) DO UPDATE SET role=excluded.role, salt=excluded.salt,
-          password_hash=excluded.password_hash, invited_by=excluded.invited_by, disabled_at=NULL`)
-          .run(record.id, record.email, record.role, salt, hash, invite.invited_by);
-        db.prepare('DELETE FROM cloud_invites WHERE id=?').run(invite.id);
-        return record;
-      });
-      return reply(res, { user: actor(user) }, 200, { 'set-cookie': createSession(user) });
-    }
-    if (path === '/api/event' && method === 'GET') {
-      requireUser(req);
-      return reply(res, view(head.get()));
-    }
-    if (path === '/api/event' && method === 'PUT') {
-      requireUser(req, ['organizer']);
-      const input = await body(req, 2 * 1024 * 1024);
-      requireUser(req, ['organizer']);
-      const plan = readPlan(input.plan);
-      const saved = transaction(db, () => {
-        const current = head.get();
-        if (current.credential_hash) refuse(409, 'Spark has already claimed this event. Make changes on the local server after setup.');
-        if (input.draftRevision !== current.draft_revision) refuse(409, 'The draft changed. Reload it before saving.');
-        db.prepare('UPDATE cloud_event SET draft_json=?,draft_revision=draft_revision+1 WHERE slot=1').run(JSON.stringify(plan));
-        return head.get();
-      });
-      return reply(res, view(saved));
-    }
-    if (path === '/api/setup-code' && ['POST', 'DELETE'].includes(method)) {
-      requireUser(req, ['organizer']);
+        if (!invite || !canInvite(roleForEvent({ id: invite.invited_by, role: invite.account_role }, invite.event_id), invite.role)) {
+          refuse(404, 'This invitation is unavailable. Ask for a new invitation.');
+        }
+        return invite;
+      }
+      const invitation = pendingInvite();
+      const accountByEmail = db.prepare('SELECT * FROM cloud_users WHERE email=?');
+      const account = accountByEmail.get(invitation.email);
+      let record;
+      if (account && !account.disabled_at) {
+        const work = await usePasswordCheck(() => derivePassword(input.password, account.salt, 32));
+        if (!timingSafeEqual(work, Buffer.from(account.password_hash, 'hex'))) {
+          refuse(401, 'Enter the password for your existing Spark Cloud account.');
+        }
+      } else record = await usePasswordCheck(() => passwordRecord(input.password));
       const result = transaction(db, () => {
-        const current = head.get();
+        const invite = pendingInvite();
+        const previous = accountByEmail.get(invite.email);
+        if (previous?.id !== account?.id || previous?.password_hash !== account?.password_hash ||
+            previous?.disabled_at !== account?.disabled_at) {
+          refuse(409, 'The account changed. Open the invitation and try again.');
+        }
+        if (previous?.role === 'organizer' || previous && memberRole.get(invite.event_id, previous.id)) {
+          refuse(409, 'This account already has access to this event.');
+        }
+        const user = { id: previous?.id || randomUUID(), email: invite.email, role: invite.role };
+        if (record) db.prepare(`INSERT INTO cloud_users (id,email,role,salt,password_hash)
+          VALUES (?,?,'volunteer',?,?) ON CONFLICT(email) DO UPDATE SET role='volunteer', salt=excluded.salt,
+          password_hash=excluded.password_hash, invited_by=NULL, disabled_at=NULL`)
+          .run(user.id, user.email, record.salt, record.hash);
+        db.prepare('INSERT INTO cloud_memberships VALUES (?,?,?,?)')
+          .run(invite.event_id, user.id, invite.role, invite.invited_by);
+        db.prepare('DELETE FROM cloud_invites WHERE id=?').run(invite.id);
+        return { user, eventId: invite.event_id };
+      });
+      return reply(res, { user: actor(result.user), eventId: result.eventId }, 200, { 'set-cookie': createSession(result.user) });
+    }
+    if (path === '/api/events' && method === 'GET') {
+      const user = requireUser(req);
+      return reply(res, { events: eventsForUser(user).sort((a, b) =>
+        b.date.localeCompare(a.date) || a.name.localeCompare(b.name) || a.eventId.localeCompare(b.eventId)) });
+    }
+    if (path === '/api/events' && method === 'POST') {
+      if (requireUser(req).role !== 'organizer') refuse(403, 'Only an organizer can create events.');
+      const input = await body(req);
+      if (requireUser(req).role !== 'organizer') refuse(403, 'Only an organizer can create events.');
+      const name = typeof input.name === 'string' ? input.name.trim() : '';
+      if (!name || name.length > 160) refuse(400, 'Enter an event name up to 160 characters.');
+      const plan = cloudPlanFor(freshEvent());
+      plan.event.name = name;
+      const id = randomUUID();
+      db.prepare('INSERT INTO cloud_event (id,draft_json) VALUES (?,?)').run(id, JSON.stringify(plan));
+      return reply(res, view(eventById.get(id), 'organizer'), 201);
+    }
+    const scoped = path.match(/^\/api\/events\/([\da-f-]{36})(\/.*)$/);
+    if (path.startsWith('/api/events/') && !scoped) refuse(404, 'Spark Cloud route not found.');
+    const requestedId = scoped?.[1];
+    const route = scoped ? scoped[2] : path.slice('/api'.length);
+    if (route === '/event' && method === 'GET') {
+      const { current, user } = requireEvent(req, requestedId);
+      return reply(res, view(current, user.role));
+    }
+    if (route === '/event' && method === 'PUT') {
+      const { eventId } = requireEvent(req, requestedId, ['organizer']);
+      const input = await body(req, 2 * 1024 * 1024);
+      const { current, user } = requireEvent(req, eventId, ['organizer']);
+      const plan = readPlan(input.plan);
+      if (current.credential_hash) refuse(409, 'Spark has already claimed this event. Make changes on the local server after setup.');
+      if (input.draftRevision !== current.draft_revision) refuse(409, 'The draft changed. Reload it before saving.');
+      db.prepare('UPDATE cloud_event SET draft_json=?,draft_revision=draft_revision+1 WHERE id=?')
+        .run(JSON.stringify(plan), eventId);
+      return reply(res, view(eventById.get(eventId), user.role));
+    }
+    if (route === '/setup-code' && ['POST', 'DELETE'].includes(method)) {
+      const { current } = requireEvent(req, requestedId, ['organizer']);
+      const result = transaction(db, () => {
         if (current.generation) refuse(409, 'Setup is complete. Event edits happen on the local Spark server.');
         if (method === 'DELETE') {
-          db.prepare('UPDATE cloud_event SET setup_hash=NULL,setup_expires_at=NULL,credential_hash=NULL WHERE slot=1').run();
+          db.prepare('UPDATE cloud_event SET setup_hash=NULL,setup_expires_at=NULL,credential_hash=NULL WHERE id=?').run(current.id);
           return { cancelled: true };
         }
         if (current.credential_hash) refuse(409, 'A Spark server has claimed setup. Cancel it before creating a new code.');
         setupPlan(current);
         const code = randomBytes(10).toString('hex').toUpperCase();
         const expiresAt = Date.now() + setupAge;
-        db.prepare('UPDATE cloud_event SET setup_hash=?,setup_expires_at=? WHERE slot=1').run(digest(code), expiresAt);
+        db.prepare('UPDATE cloud_event SET setup_hash=?,setup_expires_at=? WHERE id=?').run(digest(code), expiresAt, current.id);
         return { code, expiresAt };
       });
       return reply(res, result);
     }
-    if (path === '/api/queue' && method === 'PUT') {
-      requireUser(req, queueRoles);
+    if (route === '/queue' && method === 'PUT') {
+      const { eventId } = requireEvent(req, requestedId, queueRoles);
       const { matchId, teamNumber, present } = await body(req);
-      requireUser(req, queueRoles);
+      const { current, user } = requireEvent(req, eventId, queueRoles);
       if (typeof matchId !== 'string' || typeof teamNumber !== 'string' || typeof present !== 'boolean') {
         refuse(400, 'Choose a team in this match and its queue status.');
       }
       const saved = transaction(db, () => {
-        const current = head.get();
         if (!current.generation) refuse(409, 'Connect local Spark before confirming arrivals.');
         if (!knownQueueMatch(activePlan(current), matchId, teamNumber)) refuse(409, 'This team is no longer assigned to the match.');
-        if (present) db.prepare('INSERT OR IGNORE INTO cloud_queue VALUES (?,?,?)').run(matchId, teamNumber, Date.now());
-        else deleteQueue.run(matchId, teamNumber);
-        return view(current);
+        if (present) db.prepare('INSERT OR IGNORE INTO cloud_queue VALUES (?,?,?,?)').run(eventId, matchId, teamNumber, Date.now());
+        else deleteQueue.run(eventId, matchId, teamNumber);
+        return view(current, user.role);
       });
       return reply(res, saved);
     }
-    if (path === '/api/invites' && ['GET', 'POST'].includes(method)) {
-      let user = requireUser(req, inviters);
+    if (route === '/invites' && ['GET', 'POST'].includes(method)) {
+      const { eventId, user } = requireEvent(req, requestedId, inviters);
       if (method === 'GET') {
-        const users = db.prepare("SELECT id,email,role,invited_by FROM cloud_users WHERE disabled_at IS NULL AND role != 'organizer' ORDER BY email")
-          .all().filter(row => canManage(user, row)).map(actor);
-        const invites = db.prepare('SELECT id,email,role,invited_by,expires_at AS expiresAt FROM cloud_invites WHERE expires_at > ? ORDER BY email')
-          .all(Date.now()).filter(row => canManage(user, row)).map(({ invited_by, ...row }) => row);
+        const users = db.prepare(`SELECT u.id,u.email,m.role,m.invited_by FROM cloud_memberships m
+          JOIN cloud_users u ON u.id = m.user_id WHERE m.event_id=? AND u.disabled_at IS NULL ORDER BY u.email`)
+          .all(eventId).filter(row => canManage(user, row)).map(actor);
+        const invites = db.prepare(`SELECT id,email,role,invited_by,expires_at AS expiresAt
+          FROM cloud_invites WHERE event_id=? AND expires_at>? ORDER BY email`)
+          .all(eventId, Date.now()).filter(row => canManage(user, row)).map(({ invited_by, ...row }) => row);
         return reply(res, { users, invites });
       }
       const input = await body(req);
-      user = requireUser(req, inviters);
+      const { user: inviter } = requireEvent(req, eventId, inviters);
       const email = normalizeEmail(input.email);
       const role = input.role;
       if (!email || !roles.includes(role)) refuse(400, 'Choose a volunteer email and role.');
-      if (!canInvite(user.role, role)) refuse(403, 'Your volunteer role cannot grant this access.');
+      if (!canInvite(inviter.role, role)) refuse(403, 'Your volunteer role cannot grant this access.');
       const result = transaction(db, () => {
         db.prepare('DELETE FROM cloud_invites WHERE expires_at<=?').run(Date.now());
-        if (db.prepare('SELECT 1 FROM cloud_users WHERE email=? AND disabled_at IS NULL').get(email)) {
-          refuse(409, 'This email already has a Spark Cloud account.');
+        const account = db.prepare('SELECT id,role FROM cloud_users WHERE email=? AND disabled_at IS NULL').get(email);
+        if (account && roleForEvent(account, eventId)) {
+          refuse(409, 'This account already has access to this event.');
         }
-        const existing = db.prepare('SELECT * FROM cloud_invites WHERE email=?').get(email);
-        if (existing && user.role !== 'organizer' && existing.invited_by !== user.id) {
-          refuse(409, 'This email already has an invitation.');
+        const existing = db.prepare('SELECT * FROM cloud_invites WHERE event_id=? AND email=?').get(eventId, email);
+        if (existing && inviter.role !== 'organizer' && existing.invited_by !== inviter.id) {
+          refuse(409, 'This email already has an invitation for this event.');
         }
         const inviteToken = token();
         const expiresAt = Date.now() + inviteAge;
-        db.prepare(`INSERT INTO cloud_invites VALUES (?,?,?,?,?,?) ON CONFLICT(email)
+        db.prepare(`INSERT INTO cloud_invites VALUES (?,?,?,?,?,?,?) ON CONFLICT(event_id,email)
           DO UPDATE SET role=excluded.role,token_hash=excluded.token_hash,invited_by=excluded.invited_by,expires_at=excluded.expires_at`)
-          .run(randomUUID(), email, role, digest(inviteToken), user.id, expiresAt);
-        return { token: inviteToken, expiresAt };
+          .run(randomUUID(), eventId, email, role, digest(inviteToken), inviter.id, expiresAt);
+        return { token: inviteToken, expiresAt, eventId };
       });
       return reply(res, result, 201);
     }
-    const revoke = path.match(/^\/api\/(invites|volunteers)\/([\da-f-]{36})$/);
+    const revoke = route.match(/^\/(invites|volunteers)\/([\da-f-]{36})$/);
     if (revoke && method === 'DELETE') {
-      const user = requireUser(req, inviters);
+      const { eventId, user } = requireEvent(req, requestedId, inviters);
       const [, kind, id] = revoke;
       transaction(db, () => {
-        const row = (kind === 'invites' ? db.prepare('SELECT * FROM cloud_invites WHERE id=?')
-          : db.prepare('SELECT * FROM cloud_users WHERE id=? AND disabled_at IS NULL')).get(id);
-        if (!row || !canManage(user, row)) {
-          refuse(404, 'This volunteer or invitation is unavailable.');
-        }
-        if (kind === 'invites') db.prepare('DELETE FROM cloud_invites WHERE id=?').run(id);
+        const row = (kind === 'invites' ? db.prepare('SELECT * FROM cloud_invites WHERE event_id=? AND id=?')
+          : db.prepare('SELECT user_id AS id,role,invited_by FROM cloud_memberships WHERE event_id=? AND user_id=?')).get(eventId, id);
+        if (!row || !canManage(user, row)) refuse(404, 'This volunteer or invitation is unavailable.');
+        if (kind === 'invites') db.prepare('DELETE FROM cloud_invites WHERE event_id=? AND id=?').run(eventId, id);
         else {
-          db.prepare('UPDATE cloud_users SET disabled_at=? WHERE id=?').run(Date.now(), id);
-          db.prepare('DELETE FROM cloud_sessions WHERE user_id=?').run(id);
-          db.prepare('DELETE FROM cloud_invites WHERE invited_by=?').run(id);
+          db.prepare('DELETE FROM cloud_memberships WHERE event_id=? AND user_id=?').run(eventId, id);
+          db.prepare('DELETE FROM cloud_invites WHERE event_id=? AND invited_by=?').run(eventId, id);
+          if (!db.prepare('SELECT 1 FROM cloud_memberships WHERE user_id=?').get(id)) {
+            db.prepare('DELETE FROM cloud_sessions WHERE user_id=?').run(id);
+          }
         }
       });
       return reply(res, { revoked: true });
@@ -457,7 +568,6 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     if (parsed.pathname.startsWith('/api/')) return handleApi(req, res, parsed.pathname);
     if (!['GET', 'HEAD'].includes(req.method)) refuse(405, 'Use GET to open Spark Cloud.');
     const eventPath = parsed.pathname.match(/^\/event\/([\da-f-]{36})$/);
-    if (eventPath && eventPath[1] !== head.get().id) refuse(404, 'This event link is no longer available.');
     const name = parsed.pathname === '/' || eventPath ? 'index.html' : parsed.pathname.slice(1);
     const type = types[extname(name)];
     if (!/^[a-z0-9_-]+\.[a-z0-9]+$/i.test(name) || !type) refuse(404, 'Page not found.');

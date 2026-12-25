@@ -148,3 +148,115 @@ test('organizer hands a draft to Spark and delegates queue access while Spark ow
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('two venue servers share one cloud site while sync, queues, and volunteer roles stay scoped', { timeout: 45_000 }, async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'spark-cloud-multiple-'));
+  const venues = [];
+  let cloud;
+  t.after(async () => {
+    await Promise.all(venues.map(venue => venue.stop()));
+    if (cloud?.listening) {
+      await new Promise((resolve, reject) => cloud.close(error => error ? reject(error) : resolve()));
+    }
+    await rm(directory, { recursive: true, force: true });
+  });
+  cloud = await createCloudServer({
+    dbPath: join(directory, 'cloud.sqlite'), organizerEmail, organizerPassword: testPassword,
+  });
+  await new Promise((resolve, reject) => {
+    cloud.once('error', reject);
+    cloud.listen(0, '127.0.0.1', resolve);
+  });
+  const cloudUrl = `http://127.0.0.1:${cloud.address().port}`;
+  const { cookie: organizer } = await json(cloudUrl, '/api/login', {
+    method: 'POST', payload: { email: organizerEmail, password: testPassword },
+  });
+  const { data: index } = await json(cloudUrl, '/api/events', { cookie: organizer });
+  const [initialEvent] = index.events;
+  const { data: secondEvent } = await json(cloudUrl, '/api/events', {
+    method: 'POST', cookie: organizer, payload: { name: 'West Qualifier' }, status: 201,
+  });
+  assert.notEqual(initialEvent.eventId, secondEvent.eventId);
+
+  async function venueFor(eventId, name, teamName) {
+    const route = `/api/events/${eventId}`;
+    const { data: draft } = await json(cloudUrl, route + '/event', { cookie: organizer });
+    const plan = {
+      event: { name, date: '2027-01-17', timeZone: 'America/Chicago', matchLength: 150 },
+      fields: [{ id: 'blue', name: 'Blue', color: '#2860cc' }],
+      teams: [{ number: '101', name: teamName }, { number: '102', name: 'Gearcats' }],
+      matches: [{ id: 'm1', name: 'Robot Round 1', type: 'Robot Round', time: '9:00 AM', teamA: '101', teamB: '102', fieldId: 'blue' }],
+      breaks: [],
+    };
+    await json(cloudUrl, route + '/event', {
+      method: 'PUT', cookie: organizer, payload: { draftRevision: draft.draftRevision, plan },
+    });
+    const { data: { code } } = await json(cloudUrl, route + '/setup-code', {
+      method: 'POST', cookie: organizer, payload: {},
+    });
+    const venue = await startVenue(join(directory, eventId + '.sqlite'));
+    venues.push(venue);
+    const { cookie } = await json(venue.url, '/api/auth/setup', {
+      method: 'POST', payload: { name: 'Casey S' }, status: 201,
+    });
+    const { data: base } = await json(venue.url, '/api/state', { cookie });
+    const { data: connection } = await json(venue.url, '/api/cloud/setup', {
+      method: 'POST', cookie, headers: { 'if-match': `"${base.revision}"`, 'x-spark-generation': base.generation },
+      payload: { cloudUrl, setupCode: code },
+    });
+    assert.equal(connection.snapshot.state.event.name, name);
+    assert.equal(new URL(connection.eventUrl).pathname, `/event/${eventId}`);
+    const status = () => json(venue.url, '/api/cloud/status', { cookie }).then(result => result.data);
+    await until(status, result => result.status === 'online', `${name} activation`);
+    return { ...venue, cookie, route, status, snapshot: connection.snapshot };
+  }
+
+  const [east, west] = await Promise.all([
+    venueFor(initialEvent.eventId, 'East Qualifier', 'East Owls'),
+    venueFor(secondEvent.eventId, 'West Qualifier', 'West Owls'),
+  ]);
+  const email = 'shared-volunteer@example.test';
+  async function invite(venue, role) {
+    const { data: { token } } = await json(cloudUrl, venue.route + '/invites', {
+      method: 'POST', cookie: organizer, payload: { email, role }, status: 201,
+    });
+    return json(cloudUrl, '/api/invites/accept', {
+      method: 'POST', payload: { token, password: testPassword },
+    });
+  }
+
+  const { cookie: eastSession, data: eastAccount } = await invite(east, 'queuer');
+  assert.equal(eastAccount.eventId, initialEvent.eventId);
+  const { data: eastOnly } = await json(cloudUrl, '/api/events', { cookie: eastSession });
+  assert.deepEqual(eastOnly.events.map(event => event.eventId), [initialEvent.eventId]);
+  await json(cloudUrl, west.route + '/event', { cookie: eastSession, status: 404 });
+
+  const { cookie: both, data: westAccount } = await invite(west, 'volunteer');
+  assert.equal(westAccount.user.id, eastAccount.user.id);
+  const { data: assignments } = await json(cloudUrl, '/api/events', { cookie: both });
+  assert.deepEqual(new Map(assignments.events.map(event => [event.eventId, event.role])),
+    new Map([[initialEvent.eventId, 'queuer'], [secondEvent.eventId, 'volunteer']]));
+  const checkIn = { matchId: 'm1', teamNumber: '101', present: true };
+  await json(cloudUrl, west.route + '/queue', { method: 'PUT', cookie: both, payload: checkIn, status: 403 });
+  await json(cloudUrl, east.route + '/queue', { method: 'PUT', cookie: both, payload: checkIn });
+  await until(east.status, result => result.checkIns.length === 1, 'East queue status');
+  assert.deepEqual((await west.status()).checkIns, []);
+  assert.equal((await json(cloudUrl, west.route + '/event', { cookie: both })).data.queue.length, 0);
+
+  const base = west.snapshot;
+  const state = saveTeam(base.state, { number: '201', name: 'West Owls' }, '101');
+  await json(west.url, '/api/events', { method: 'POST', cookie: west.cookie,
+    payload: { state, generation: base.generation, baseRevision: base.revision, clientId: 'west-test', operationId: randomUUID() } });
+  const cloudEvent = venue => json(cloudUrl, venue.route + '/event', { cookie: both }).then(result => result.data);
+  await until(() => cloudEvent(west), result => result.plan.matches[0].teamA === '201', 'West roster sync');
+  const eastView = await cloudEvent(east);
+  assert.equal(eastView.plan.matches[0].teamA, '101');
+  assert.equal(eastView.plan.teams[0].name, 'East Owls');
+  assert.equal(eastView.queue.length, 1);
+
+  await json(cloudUrl, east.route + '/volunteers/' + eastAccount.user.id, { method: 'DELETE', cookie: organizer });
+  await json(cloudUrl, east.route + '/event', { cookie: both, status: 404 });
+  const { data: westOnly } = await json(cloudUrl, '/api/events', { cookie: both });
+  assert.deepEqual(westOnly.events.map(event => event.eventId), [secondEvent.eventId]);
+  assert.equal((await cloudEvent(west)).plan.event.name, 'West Qualifier');
+});

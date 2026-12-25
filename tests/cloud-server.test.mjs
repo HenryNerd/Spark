@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, scryptSync } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createCloudServer } from '../cloud/server.mjs';
 import { cloudPlanFor, eventFromCloudPlan } from '../src/cloud-state.mjs';
@@ -147,4 +148,84 @@ test('materializing an event leaves timers and production assets local', () => {
   assert.equal(materialized.matches[0].status, 'scheduled');
   assert.equal(materialized.matches[0].countdownDeadlineAt, undefined);
   assert.deepEqual(cloudPlanFor(materialized), plan);
+});
+
+test('upgrading a single-event database preserves its venue pairing, check-ins, sessions and invitations', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'spark-cloud-migration-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const dbPath = join(directory, 'cloud.sqlite');
+  const eventId = randomUUID();
+  const organizerId = randomUUID();
+  const queuerId = randomUUID();
+  const oldSession = randomBytes(32).toString('base64url');
+  const oldInvite = randomBytes(32).toString('base64url');
+  const credential = randomBytes(32).toString('base64url');
+  const code = '1A2B3C4D5E6F7A8B9C0D';
+  const now = Date.now();
+  const generation = 'original-venue';
+  const revision = 14;
+  const digest = value => createHash('sha256').update(value).digest('hex');
+  const salt = randomBytes(16).toString('hex');
+  const hash = scryptSync(accountPassword, salt, 32).toString('hex');
+  const legacy = new DatabaseSync(dbPath);
+  try {
+    // This intentionally uses the schema shipped before multiple events.
+    legacy.exec(`
+      CREATE TABLE cloud_event (
+        slot INTEGER PRIMARY KEY CHECK (slot = 1), id TEXT NOT NULL UNIQUE,
+        draft_revision INTEGER NOT NULL, draft_json TEXT NOT NULL,
+        setup_hash TEXT, setup_expires_at INTEGER, credential_hash TEXT,
+        generation TEXT, revision INTEGER, plan_json TEXT, last_synced_at INTEGER
+      ) STRICT;
+      CREATE TABLE cloud_users (
+        id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, role TEXT NOT NULL,
+        salt TEXT NOT NULL, password_hash TEXT NOT NULL, invited_by TEXT, disabled_at INTEGER
+      ) STRICT;
+      CREATE TABLE cloud_sessions (
+        token_hash TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES cloud_users(id), expires_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE cloud_invites (
+        id TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, role TEXT NOT NULL,
+        token_hash TEXT NOT NULL UNIQUE, invited_by TEXT NOT NULL REFERENCES cloud_users(id), expires_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE cloud_queue (
+        match_id TEXT NOT NULL, team_number TEXT NOT NULL, updated_at INTEGER NOT NULL,
+        PRIMARY KEY (match_id, team_number)
+      ) STRICT;
+    `);
+    legacy.prepare('INSERT INTO cloud_event VALUES (1,?,?,?,?,?,?,?,?,?,?)')
+      .run(eventId, 2, JSON.stringify(plan), digest(code), now + 60_000, digest(credential),
+        generation, revision, JSON.stringify(plan), now);
+    const insertUser = legacy.prepare('INSERT INTO cloud_users VALUES (?,?,?,?,?,?,NULL)');
+    insertUser.run(organizerId, 'organizer@example.test', 'organizer', salt, hash, null);
+    insertUser.run(queuerId, 'queue@example.test', 'queuer', salt, hash, organizerId);
+    legacy.prepare('INSERT INTO cloud_sessions VALUES (?,?,?)').run(digest(oldSession), queuerId, now + 60_000);
+    legacy.prepare('INSERT INTO cloud_invites VALUES (?,?,?,?,?,?)')
+      .run(randomUUID(), 'incoming@example.test', 'volunteer', digest(oldInvite), organizerId, now + 60_000);
+    legacy.prepare('INSERT INTO cloud_queue VALUES (?,?,?)').run('match', '101', now);
+  } finally { legacy.close(); }
+
+  const upgraded = await cloud(t, dbPath, false);
+  const { request } = upgraded;
+  const scoped = '/events/' + eventId;
+  const queuer = { cookie: 'spark_cloud_session=' + oldSession };
+  const listed = (await request('/events', { headers: queuer })).data.events;
+  assert.deepEqual(listed, [{ eventId, name: plan.event.name, date: plan.event.date, phase: 'live', role: 'queuer' }]);
+  const migrated = (await request(scoped + '/event', { headers: queuer })).data;
+  assert.deepEqual(migrated.plan, plan);
+  assert.deepEqual(migrated.queue, [{ matchId: 'match', teamNumber: '101', present: true, updatedAt: now }]);
+  assert.equal((await request('/bridge/claim', { json: { code, credential } })).data.eventId, eventId);
+  const published = (await request('/bridge/sync', { json: { eventId, generation, revision },
+    headers: { authorization: 'Bearer ' + credential } })).data;
+  assert.deepEqual(published.queue, migrated.queue);
+  const accepted = await request('/invites/accept', { json: { token: oldInvite, password: accountPassword } });
+  assert.equal(accepted.data.eventId, eventId);
+  const organizer = { cookie: (await request('/login', { json: { email: 'organizer@example.test', password: accountPassword } })).cookie };
+  const second = (await request('/events', { json: { name: 'Second event' }, headers: organizer, status: 201 })).data;
+  assert.notEqual(second.eventId, eventId);
+  assert.equal((await request('/events', { headers: organizer })).data.events.length, 2);
+  await upgraded.close();
+  const reopened = await cloud(t, dbPath, false);
+  assert.equal((await reopened.request('/events', { headers: organizer })).data.events.length, 2);
+  assert.deepEqual((await reopened.request(scoped + '/event', { headers: queuer })).data.queue, migrated.queue);
 });
