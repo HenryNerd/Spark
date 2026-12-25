@@ -1,0 +1,22 @@
+.spark-cloud-panel { display: grid; gap: 12px; }
+.spark-cloud-panel .panel-heading, .cloud-check-ins .panel-heading { gap: 8px 12px; flex-wrap: wrap; }
+.spark-cloud-panel small { color: var(--muted); }
+.spark-cloud-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.spark-cloud-form { display: grid; gap: 10px; }
+.spark-cloud-state {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border-radius: 99px;
+  color: var(--ink); background: var(--wash); font-size: .75rem; font-weight: 600;
+}
+.spark-cloud-state::before { content: ''; width: 6px; height: 6px; background: currentColor; border-radius: 50%; }
+.spark-cloud-state.is-synced { color: #176344; background: #ddf5e9; }
+.spark-cloud-time { color: var(--muted); font: .75rem var(--mono); margin: 0; }
+.cloud-onboarding-stack { width: min(560px, 100%); display: grid; gap: 12px; }
+.cloud-onboarding-stack > .login-card { width: 100%; }
+.cloud-check-ins { padding: 14px; }
+.cloud-check-in-list { list-style: none; padding: 0; margin: 0; }
+.cloud-check-in-list li {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px;
+  padding: 9px 0; border-top: 1px solid var(--line); font-size: .875rem;
+}
+.cloud-check-in-list li span { flex: 1; color: var(--muted); }
+.cloud-check-in-list li small { color: #176344; }

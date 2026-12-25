@@ -23,6 +23,7 @@ import { useMatchAudio } from './use-match-audio.jsx';
 import { matchDuration, matchSecondsRemaining, secondsRemaining, validMatchDuration } from './timing-state.mjs';
 import { SponsorsPage, SponsorSlideshow } from './sponsors.jsx';
 import { CompanionSettings } from './companion-settings.jsx';
+import { CloudCheckIns, CloudSettings } from './cloud-settings.jsx';
 import { NexusBoundary, NexusSettings, NexusResultsQueue, NexusResultsScene } from './nexus.jsx';
 import { EventFiles } from './event-files.jsx';
 import { AudienceThemeSettings } from './audience-background.jsx';
@@ -309,7 +310,7 @@ function App({ user, logout, refreshAuth }) {
   const screen = query.get('screen');
   const readOnly = user?.role !== 'Scorekeeper' || screen === 'audience';
   const [displayFieldId, setDisplayFieldId] = useState(null);
-  const { data, generation, save, saveConfirmed, online, streamHealthy, saving, notice, dismissNotice, saveMatchEdit, saveReadiness, saveEventFile } =
+  const { data, generation, revision, save, saveConfirmed, online, streamHealthy, saving, notice, dismissNotice, saveMatchEdit, saveReadiness, saveEventFile } =
     useEvent(freshEvent, readOnly, displayFieldId, ['field', 'audience'].includes(screen) ? screen : null);
   const [page, setPage] = useState(user?.role === 'Announcer' ? 'announcer' : 'control');
   const [setupOpen, setSetupOpen] = useState(null);
@@ -339,7 +340,7 @@ function App({ user, logout, refreshAuth }) {
   </React.Fragment>;
   if (controller) return <MatchController key={generation} user={user} logout={logout} data={data} save={save} now={now}
     online={online} saving={saving} notice={notice} dismissNotice={dismissNotice} />;
-  if (showSetup) return <EventSetup key={generation} data={data} saveConfirmed={saveConfirmed} online={online} saving={saving}
+  if (showSetup) return <EventSetup key={generation} data={data} revision={revision} generation={generation} saveConfirmed={saveConfirmed} online={online} saving={saving}
     notice={notice} onDone={() => { setSetupOpen(false); setPage('control'); }} />;
 
   const nav = [['control', 'Match control', 'dashboard'], ['announcer', 'Announcer', 'microphone'], ['schedule', 'Schedule', 'schedule'], ['teams', 'Teams', 'teams'], ['awards', 'Awards', 'award'], ['volunteers', 'Volunteers', 'teams'], ['sponsors', 'Sponsors', 'handshake'], ['setup', 'Settings', 'settings']].filter(([key]) => !readOnly || ['announcer', 'schedule'].includes(key));
@@ -365,7 +366,7 @@ function App({ user, logout, refreshAuth }) {
     </aside>
     <main className="main-area">
       <header className="topbar"><div className="breadcrumb"><span>{data.event.name}</span><Icon name="chevron" size={14} /><b>{title}</b></div><div className="top-actions"><span className="date-pill"><span className="tiny-dot" /> Event day · {data.event.date}</span><button className="button button-muted" onClick={() => openDisplay('audience')}><Icon name="monitor" size={16} /> Audience display</button>{!readOnly && <span className="button button-primary top-save" role="status"><Icon name="check" size={15} /> {saving ? 'Saving…' : 'Saved to database'}</span>}</div></header>
-      <ReadOnly.Provider value={readOnly}><fieldset className="event-controls" disabled={!online}><div className="content-wrap">{page === 'control' && <ControlPage key={generation} data={data} save={save} saving={saving} saveConfirmed={saveConfirmed} now={now} driftMs={clock.driftMs} online={online} setModal={setModal} openDisplay={openDisplay} go={go} resumeSetup={resumeSetup} />}{page === 'announcer' && <AnnouncerPage key={generation} data={data} saveReadiness={saveReadiness} now={now} />}{page === 'schedule' && <SchedulePage data={data} save={save} now={now} setModal={setModal} />}{page === 'teams' && <TeamsPage data={data} save={save} setModal={setModal} />}{page === 'awards' && <AwardsPage data={data} save={save} setModal={setModal} />}{page === 'sponsors' && !readOnly && <SponsorsPage data={data} save={save} Button={Button} PageHeading={PageHeading} />}{page === 'setup' && <SetupPage key={generation} data={data} save={save} saveConfirmed={saveConfirmed} saveEventFile={saveEventFile} saving={saving} online={online} resumeSetup={resumeSetup} setModal={setModal} />}{page === 'volunteers' && !readOnly && <VolunteersPage currentUserId={user.id} refreshAuth={refreshAuth} />}</div></fieldset></ReadOnly.Provider>
+      <ReadOnly.Provider value={readOnly}><fieldset className="event-controls" disabled={!online}><div className="content-wrap">{page === 'control' && <ControlPage key={generation} data={data} save={save} saving={saving} saveConfirmed={saveConfirmed} now={now} driftMs={clock.driftMs} online={online} setModal={setModal} openDisplay={openDisplay} go={go} resumeSetup={resumeSetup} />}{page === 'announcer' && <AnnouncerPage key={generation} data={data} saveReadiness={saveReadiness} now={now} />}{page === 'schedule' && <SchedulePage data={data} save={save} now={now} setModal={setModal} />}{page === 'teams' && <TeamsPage data={data} save={save} setModal={setModal} />}{page === 'awards' && <AwardsPage data={data} save={save} setModal={setModal} />}{page === 'sponsors' && !readOnly && <SponsorsPage data={data} save={save} Button={Button} PageHeading={PageHeading} />}{page === 'setup' && <SetupPage key={generation} data={data} revision={revision} generation={generation} save={save} saveConfirmed={saveConfirmed} saveEventFile={saveEventFile} saving={saving} online={online} resumeSetup={resumeSetup} setModal={setModal} />}{page === 'volunteers' && !readOnly && <VolunteersPage currentUserId={user.id} refreshAuth={refreshAuth} />}</div></fieldset></ReadOnly.Provider>
     </main>
     {modal === 'setup-awards' ? <AwardSetup key={generation} awards={data.awards} online={online} saveConfirmed={saveConfirmed} close={() => setModal(null)} /> : modal && <Modal key={generation} type={modal} data={data} now={now} save={save} saveConfirmed={saveConfirmed} saveMatchEdit={saveMatchEdit} close={() => setModal(null)} setModal={setModal} openDisplay={openDisplay} />}
   </div>;
@@ -833,6 +834,7 @@ function ControlPage({ data, save, saving, saveConfirmed, now, driftMs, online, 
     <div className="field-grid">{data.fields.map(field => { const match = matchById(data, field.currentMatch); const isReady = field.status === 'ready' && match?.status === 'ready'; const isCurrent = data.audience.currentFieldId === field.id; const cardStatus = !match ? 'empty' : field.status === 'ready' && match.status === 'loaded' ? 'loaded' : field.status; return <article key={field.id} className={`field-card field-card-${cardStatus} ${!connectedDisplays.includes(field.id) ? 'field-no-display' : ''}`}><div className="field-card-head"><div className="field-name"><span className="field-color" style={{ background: field.color }} />{field.name}<Status status={cardStatus} />{!connectedDisplays.includes(field.id) && <span className="no-display-warning"><Icon name="alert" size={14} />No Display Connected</span>}{data.event.announcerOK && match && match.type !== 'Test Match' && (isReady || isCurrent && ['loaded', 'next', 'current', 'stopped'].includes(field.status) && ['loaded', 'next', 'current', 'stopped'].includes(match.status)) && !match.announcerReady && <span className="no-display-warning announcer-field-status" role="status"><Icon name="alert" size={14} />Announcer Not Ready</span>}</div><button className="icon-button" aria-label="Field actions" onClick={() => setModal(`field:${field.id}`)}><Icon name="more" size={17} /></button></div>{match ? <><div className={`match-label ${match.type === 'Test Match' ? 'test-match-label' : ''}`}>{match.name}{match.type === 'Test Match' && <span className="test-match-badge">Test Match</span>}</div><MatchTeams data={data} match={match} /><div className="field-card-bottom"><FieldTimer field={field} match={match} data={data} now={now} /><div className="field-buttons">{match.type === 'Non Break Item' ? <><Button tone="ready" onClick={() => save(previous => onDeckScheduleItem(previous, match.id))}>On Deck</Button><Button tone="danger-soft" className="item-dismiss-button" onClick={() => save(previous => dismissScheduleItem(previous, match.id))}>Dismiss</Button></> : <>{field.status === 'running' || field.status === 'countdown' ? <Button tone="danger-soft" icon="stop" onClick={() => save(previous => abortMatch(previous, field.id))}>Stop match</Button> : isReady ? <><Button tone="primary" icon="play" disabled={!!activeField} title={activeField ? `Stop the match on ${activeField.name} first` : matchBreakBlocker(data) || undefined} onClick={() => requestMatchAction(data, save, field.id, 'start')}>Start match</Button><Button tone="danger-soft" className="unready-button" onClick={() => save(previous => unreadyMatch(previous, field.id))}>Un-Ready</Button></> : isCurrent ? <Button tone="primary" onClick={() => requestMatchAction(data, save, field.id, 'ready')}>Ready</Button> : null}{!isReady && !isActiveField(field) && <><MatchVisibilityControl data={data} field={field} match={match} save={save} /><button className="button button-quiet" disabled={isActiveField(field)} title={isActiveField(field) ? "Stop the match before unloading" : undefined} onClick={() => save(previous => discardMatch(previous, field.id))}>{field.status === 'stopped' ? 'Discard' : 'Unload'}</button></>}</>}</div></div></> : <div className="empty-field"><div className="empty-field-icon">＋</div><div><b>Nothing loaded yet</b><span>Prepare this field for the next match.</span></div><Button tone="ready" onClick={() => setModal(`load:${field.id}`)}>Load match</Button></div>}</article>; })}</div>
     </section><section className="panel upcoming-panel"><div className="panel-heading"><div><h2>Up next</h2><p>Matches and breaks in the schedule</p></div><button className="text-button" onClick={() => go('schedule')}>Full schedule <Icon name="arrow" size={14} /></button></div>{upcoming.length ? upcoming.map(renderUpcoming) : <div className="clean-empty">Everything is loaded. Add the next matches from Schedule.</div>}</section></div>
     <div className="lower-grid"><aside className="display-controls-rail"><section className="panel audience-panel"><div className="panel-heading"><div><h2>Audience display</h2><p>What the room sees right now</p></div><span className="display-ready"><i /> READY</span></div><AudienceScreen data={data} now={now} online={online} preview /><p className="audience-follow-note">{displayMode === 'results' ? 'Showing the revealed match scores.' : displayMode === 'sponsors' ? 'Sponsor images, names, and taglines scroll automatically in a loop.' : displayMode === 'schedule' ? 'Showing the next seven items with the active event timer.' : displayMode === 'countdown' ? (countdown ? `Showing the countdown for ${countdown.name}.` : 'Start a countdown from Up next to show it here.') : activeField ? `Following ${activeField.name}. Stop this match to start another field.` : activeBreak ? `${activeBreak.title} ends in ${fmt(breakSecondsRemaining(activeBreak, now, data.event))}.` : "Select Up Next to choose the match shown on the audience display."}</p><AudienceSourceSwitcher data={data} save={save} displayMode={displayMode} displayMatch={displayMatch} activeField={activeField} activeBreak={activeBreak} /><Button tone="muted" icon="monitor" className="open-display-button" onClick={() => openDisplay('audience')}>Open audience window with sound <Icon name="arrow" size={14} /></Button><Button tone="muted" className="open-display-button" onClick={() => openDisplay('audience', { audio: '0' })}>Open silent broadcast window</Button></section>
+      <CloudCheckIns data={data} online={online} />
       {data.event.nexusEnabled === true && <NexusBoundary><NexusResultsQueue Button={Button} data={data} online={online} saving={saving} saveConfirmed={saveConfirmed}
         activeField={activeField} activeBreak={activeBreak} displayMode={displayMode} openSettings={() => go('setup')} /></NexusBoundary>}
       {data.fields.some(field => field.mode === 'awards') && <section className="control-awards"><div className="section-head"><div><h2>Awards mode</h2><p>All field screens are showing awards.</p></div><Button tone="muted" onClick={() => save(p => ({ ...p, fields: p.fields.map(f => ({ ...f, mode: 'matches' })), audience: { ...p.audience, awardsMode: false, mode: 'blank', awardPresentation: 'hidden' } }))}>Return to matches</Button></div><AwardPresenter data={data} save={save} /></section>}</aside></div>
@@ -1204,7 +1206,7 @@ function newField(index) {
 const eventSetupSteps = ['Event name', 'Date & time zone', 'Fields'];
 const timeZones = ['UTC', ...(Intl.supportedValuesOf?.('timeZone') ?? [])];
 
-function EventSetup({ data, saveConfirmed, online, saving, notice, onDone }) {
+function EventSetup({ data, revision, generation, saveConfirmed, online, saving, notice, onDone }) {
   const [draft, setDraft] = useState(() => data.setup.draft ?? {
     step: 0, name: data.event.name === 'New Event' ? '' : data.event.name,
     date: validEventDate(data.event.date) ? data.event.date : '',
@@ -1262,7 +1264,7 @@ function EventSetup({ data, saveConfirmed, online, saving, notice, onDone }) {
   };
 
   return <main className="login-page">
-    <form className="panel login-card event-setup-card" onSubmit={submit} noValidate>
+    <div className="cloud-onboarding-stack"><form className="panel login-card event-setup-card" onSubmit={submit} noValidate>
       <div className="brand"><Icon name="spark" size={28} /> Spark</div>
       <ol className="event-setup-steps" aria-label="Event setup progress">
         {eventSetupSteps.map((label, index) => <li key={label} aria-current={index === step ? 'step' : undefined}>{label}</li>)}
@@ -1311,6 +1313,8 @@ function EventSetup({ data, saveConfirmed, online, saving, notice, onDone }) {
         </div>
       </div>
     </form>
+    {step === 0 && <CloudSettings Button={Button} {...{ online, revision, generation }} saving={disabled} canSetup={!data.teams.length && !data.matches.length && !data.fields.length} onboarding />}
+    </div>
   </main>;
 }
 
@@ -1403,7 +1407,7 @@ function EventLogoUpload({ label, hint, image, onChange }) {
   </div>;
 }
 
-function SetupPage({ data, save, saveConfirmed, saveEventFile, saving, online, resumeSetup, setModal }) {
+function SetupPage({ data, revision, generation, save, saveConfirmed, saveEventFile, saving, online, resumeSetup, setModal }) {
   const [soundError, setSoundError] = useState('');
   const [uploadingSound, setUploadingSound] = useState('');
   const [saved, setSaved] = useState(false);
@@ -1430,6 +1434,8 @@ function SetupPage({ data, save, saveConfirmed, saveEventFile, saving, online, r
           </div>)}
         </section>
         <CompanionSettings Button={Button} />
+        <CloudSettings Button={Button} {...{ online, revision, generation, saving }}
+          canSetup={!data.teams.length && !data.matches.length && !data.fields.length} />
         <NexusBoundary key={String(!!data.event.nexusEnabled)}><NexusSettings Button={Button} online={online}
           enabled={data.event.nexusEnabled === true} saving={saving}
           onToggle={enabled => saveConfirmed(previous => ({

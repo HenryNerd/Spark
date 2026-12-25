@@ -17,6 +17,7 @@ import { eventTimeZone } from './src/schedule-state.mjs';
 import { handleEventFile } from './event-files.mjs';
 import { createSnapshot } from './src/snapshot-state.mjs';
 import { heartbeatIntervalMs } from './src/event-sync-state.mjs';
+import { createSparkCloud, sparkCloudPath } from './spark-cloud.mjs';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const dist = join(root, 'dist');
@@ -78,6 +79,9 @@ const broadcast = snapshot => {
   try { nexus?.sync(snapshot); }
   catch (error) { disableNexus(error); }
 };
+let sparkCloud;
+try { sparkCloud = createSparkCloud(database, broadcast); }
+catch (error) { console.error('Spark Cloud unavailable. Local match control remains active.', error.message); }
 const companionSettings = createCompanionSettings({ db: database.db, environmentToken: process.env.SPARK_COMPANION_TOKEN, auth });
 const companionApi = createCompanionApi({ readToken: companionSettings.readToken, database, broadcast, fieldDisplays });
 
@@ -90,6 +94,14 @@ const types = {
 const server = createServer(async (req, res) => {
   const url = URL.parse(req.url || '/', 'http://localhost');
   if (!url) { res.writeHead(400); res.end('Invalid request URL'); return; }
+  if (url.pathname.startsWith(sparkCloudPath + '/')) {
+    if (sparkCloud) return await sparkCloud.handle(req, res, url.pathname.slice(sparkCloudPath.length), () => auth.user(req));
+    req.resume();
+    const status = auth.user(req)?.role === 'Scorekeeper' ? 503 : 403;
+    res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' });
+    res.end(JSON.stringify({ error: status === 503 ? 'Spark Cloud unavailable. Check the server console.' : 'Scorekeeper access required.' }));
+    return;
+  }
   if (url.pathname.startsWith('/api/nexus/')) {
     try {
       if (nexus) return await nexus.handle(req, res, url.pathname.slice('/api/nexus/'.length), () => auth.user(req));
@@ -384,6 +396,7 @@ const shutdown = () => {
   if (shuttingDown) return;
   shuttingDown = true;
   nexus?.close();
+  sparkCloud?.close();
   clearInterval(eventTimer);
   clearInterval(heartbeat);
   for (const client of clients.keys()) client.end();

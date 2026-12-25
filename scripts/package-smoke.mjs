@@ -7,7 +7,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
@@ -89,6 +89,15 @@ try {
   const manifest = JSON.parse(await readFile(join(installed, 'package.json'), 'utf8'));
   if (!providedArchive || manifest.files.includes('nexus.mjs')) expectedFiles.push('nexus.mjs', 'nexus-results.mjs');
   if (manifest.files.includes('SETUP.md')) expectedFiles.push('SETUP.md');
+  if (manifest.files.includes('spark-cloud.mjs')) expectedFiles.push('spark-cloud.mjs');
+  if (manifest.files.includes('cloud/server.mjs')) {
+    expectedFiles.push('cloud');
+    for (const file of ['cloud/server.mjs', 'cloud/public/index.html', 'cloud/public/app.js', 'cloud/public/styles.css', 'src/cloud-state.mjs']) {
+      assert.ok(existsSync(join(installed, file)), `Installed Spark package includes ${file}`);
+    }
+    const cloud = await import(pathToFileURL(join(installed, 'cloud/server.mjs')));
+    assert.equal(typeof cloud.createCloudServer, 'function');
+  }
   assert.deepEqual(files.sort(), expectedFiles.sort());
   assert.match((await spark(['--help'])).stdout, /Usage: spark/);
   await assert.rejects(spark(['run', 'event']), /No saved events/);
