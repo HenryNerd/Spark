@@ -6,7 +6,7 @@ Use this guide on the laptop that will host Spark. The scorekeeper, announcer, f
 
 Install Node.js LTS with the macOS or Windows installer. Spark requires Node.js 22.13 or newer. After installation, open a new terminal so it picks up Node and npm. [Download Node.js](https://nodejs.org/en/download)
 
-Put `spark-event-ops-1.3.1(Nexus-Stable).tgz` in your Downloads folder. Get it from whoever maintains your Spark installation. If you prepare an installer from source, run `npm ci` and then `npm pack` on a development computer. Copy the resulting `.tgz` and use its actual filename in the install command. If you are upgrading an existing host, stop Spark and back up the whole event folder before installing. Keep `spark-event-ops-1.3.0(Nexus).tgz` available for rollback.
+Put `spark-event-ops-2.0.0.tgz` in your Downloads folder. Get it from whoever maintains your Spark installation. If you prepare an installer from source, run `npm ci` and then `npm pack` on a development computer. Copy the resulting `.tgz` and use its actual filename in the install command. If you are upgrading an existing host, stop Spark and back up the whole event folder before installing. Keep your previous installer available for rollback.
 
 **macOS Terminal**
 
@@ -14,7 +14,7 @@ Put `spark-event-ops-1.3.1(Nexus-Stable).tgz` in your Downloads folder. Get it f
 cd ~/Downloads
 node --version
 npm --version
-npm install -g "./spark-event-ops-1.3.1(Nexus-Stable).tgz"
+npm install -g "./spark-event-ops-2.0.0.tgz"
 spark --help
 ```
 
@@ -24,7 +24,7 @@ spark --help
 Set-Location "$HOME\Downloads"
 node --version
 npm.cmd --version
-npm.cmd install -g ".\spark-event-ops-1.3.1(Nexus-Stable).tgz"
+npm.cmd install -g ".\spark-event-ops-2.0.0.tgz"
 spark.cmd --help
 ```
 
@@ -85,7 +85,7 @@ When you’re done, press **Ctrl+C** in the Spark terminal. For event day, reope
 | Symptom | What to check |
 | --- | --- |
 | `spark` is missing | Run `npm prefix -g` on macOS or `npm.cmd prefix -g` in PowerShell. The executable lives in the `bin` folder under that prefix on macOS, or directly in the prefix on Windows. Make sure that folder is on your PATH, then reopen the terminal. |
-| macOS reports a permission error during npm install | From Downloads, run `npm install -g --prefix "$HOME/.local" "./spark-event-ops-1.3.1(Nexus-Stable).tgz"`, then run `export PATH="$HOME/.local/bin:$PATH"` in terminals where you use Spark. |
+| macOS reports a permission error during npm install | From Downloads, run `npm install -g --prefix "$HOME/.local" "./spark-event-ops-2.0.0.tgz"`, then run `export PATH="$HOME/.local/bin:$PATH"` in terminals where you use Spark. |
 | The host opens Spark but other devices can’t | Check the current Network address and confirm both devices are on the same LAN. If the host firewall blocks Node, allow incoming connections on the trusted venue network. Ask venue IT whether the Wi-Fi isolates devices if they still can’t reach it. |
 | Port 4173 is already in use | Use the running event if it’s the correct one. To open a different event on port 8080, run `PORT=8080 spark run event EVENT_ID` on macOS. In PowerShell, run `$env:PORT = '8080'` and then `spark.cmd run event EVENT_ID`. Use the same port for `status`, `stop event`, and all browser URLs. |
 

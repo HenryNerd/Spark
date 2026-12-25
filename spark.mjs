@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync } from 'node:fs';
 import { isBuiltin } from 'node:module';
 import { homedir, networkInterfaces } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
@@ -55,6 +55,7 @@ function help(packaged) {
                                    Issue a new code for an existing Scorekeeper.
   delete event <event-id> [--yes]  Permanently delete a saved event and its uploads.
   status                           Show service statuses on PORT.
+  --version                        Show the installed Spark version.
   --help                           Show this help.
 
 Keep the dashboard open while running an event. Press Ctrl+C to stop it.
@@ -68,6 +69,7 @@ HOST, SPARK_IMPORT_PATH, and SPARK_COMPANION_TOKEN are passed to the server.`);
   start       Build the app, start the event server, and show live statuses.
   status      Show service statuses without starting anything.
   --no-build  Start using the existing production build.
+  --version   Show the Spark version.
 
   npm run event             Start everything needed for an event.
   npm run new event         Check npm for updates, install dependencies, and start a fresh event.
@@ -464,6 +466,10 @@ export async function runCli({ packaged = false } = {}) {
   process.on('SIGINT', onInterrupt);
   process.on('SIGTERM', onTerminate);
   try {
+    if (args.length === 1 && ['--version', '-v'].includes(args[0])) {
+      console.log(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version);
+      return;
+    }
     const command = args.find(arg => !arg.startsWith('-')) || 'start';
     if (args.includes('--help') || args.includes('-h') || command === 'help' || (packaged && !args.length)) return help(packaged);
     if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('PORT must be an integer between 0 and 65535.');

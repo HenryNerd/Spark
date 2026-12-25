@@ -1,4 +1,4 @@
-# Spark event operations
+# Spark 2
 
 Spark is a React app with a shared SQLite database. Event settings, fields, teams, matches, awards, and display state are saved on the server in the event's database. Every screen loads the same event, and committed changes are broadcast live.
 
@@ -13,8 +13,8 @@ For a host migration, device setup, and a test match rehearsal, follow the [new 
 Install Node.js 22.13 or later. In macOS Terminal, Windows PowerShell, or Command Prompt, open the folder with the downloaded package and run:
 
 ```sh
-npm install -g "./spark-event-ops-1.3.1(Nexus-Stable).tgz"
-spark --help
+npm install -g "./spark-event-ops-2.0.0.tgz"
+spark --version
 ```
 
 In PowerShell, use `npm.cmd` and `spark.cmd` if script execution is blocked. If the command is missing, make sure npm's global executable folder is on your PATH. Run `npm prefix -g` to find the prefix. On macOS, the executable folder is `bin` inside that prefix. On Windows, it is the prefix itself.
@@ -165,7 +165,7 @@ Loading a second match keeps the current audience scene and leaves the new match
 
 Run `npm run start` for the database/API server, then `npm run dev` in another terminal. Vite proxies `/api` to the event server on port 4173. Run `npm test` for the event-rule and SQLite persistence checks, and `npm run build` for a production build.
 
-Run `npm pack` to build the downloadable CLI archive. Run `npm run test:package` on macOS and Windows to check a temporary global installation. You can pass an existing archive with `npm run test:package -- ./spark-event-ops-1.2.1.tgz`.
+Run `npm pack` to build the downloadable CLI archive. Run `npm run test:package` on macOS and Windows to check a temporary global installation. You can pass an existing archive with `npm run test:package -- ./spark-event-ops-2.0.0.tgz`.
 
 ## Show Robot Round scores from FLL Nexus
 
@@ -229,9 +229,17 @@ You can build a container from the repository root with `docker build -f cloud/D
 
 Cloud sync publishes event details, fields, team numbers and names, and the schedule. Local accounts, sessions, credentials, media, unpublished results, and match controls stay on the venue server. Test matches stay out of the cloud schedule.
 
+#### Import teams and the schedule from CSV
+
+In an event draft, open **Teams → Import CSV** or **Schedule → Import CSV**. Choose a CSV file or paste the text. Each import accepts up to 512 KiB and saves only after all rows pass validation.
+
+- Teams use two columns (`Team Number,Team Name`). Reusing an existing number updates its name. Team numbers keep leading zeros.
+- Schedule rows use six columns (`Name,Type,Time,Field,Team A,Team B`). Add the fields and import the teams first. Include AM or PM in times, use an existing field name, and keep the team numbers as written in the roster. The import appends to the schedule.
+- Headers are optional. Quote values that contain commas. For a `Non Break Item`, leave the field and both team columns blank.
+
 ### Volunteer roles and connection status
 
-Invite a scorekeeper to the selected event so they can give a lead queuer access. An account can join more than one event and can have a different role in each. Volunteers can switch between events they were invited to. Removing someone from one event leaves their other event access in place. Cloud sign-ins are separate from venue accounts. The cloud scorekeeper can manage volunteer access and view the event. Lead queuers can invite only queue volunteers for the event. Queue volunteers can confirm team arrivals for a scheduled match. The **Queue check-ins** panel on the local Match control desk shows received confirmations. A confirmation does not load, ready, or start a match.
+Organizers have full access to cloud features across all events, including queuing. Invite a scorekeeper to the selected event so they can give a lead queuer access. An account can join more than one event and can have a different role in each. Volunteers can switch between events they were invited to. Removing someone from one event leaves their other event access in place. Cloud sign-ins are separate from venue accounts. The cloud scorekeeper can manage volunteer access and view the event. Lead queuers can invite only queue volunteers for the event. Queue volunteers can confirm team arrivals for a scheduled match. The **Queue check-ins** panel on the local Match control desk shows received confirmations. A confirmation does not load, ready, or start a match.
 
 If the venue loses internet, continue running the event in local Spark. Volunteers see the latest synced schedule on the cloud site, along with the last sync time. Check-ins reach the desk after it reconnects if the match and team assignment still apply. If a lineup or team number changes, have the queue volunteer re-confirm the current assignment. Use radio or paper if the field crew needs arrival confirmation during an outage.
 

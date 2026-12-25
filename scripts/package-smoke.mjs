@@ -100,6 +100,9 @@ try {
   }
   assert.deepEqual(files.sort(), expectedFiles.sort());
   assert.match((await spark(['--help'])).stdout, /Usage: spark/);
+  if (Number(manifest.version.split('.')[0]) >= 2) {
+    assert.equal((await spark(['--version'])).stdout.trim(), manifest.version);
+  }
   await assert.rejects(spark(['run', 'event']), /No saved events/);
   assert.equal(existsSync(data), false);
 
