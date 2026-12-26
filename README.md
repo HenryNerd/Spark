@@ -245,9 +245,17 @@ In local Spark, edit a match and select **Wildcard** beside either assigned team
 
 ### Volunteer roles and connection status
 
-Organizers have full access to cloud features across all events, including queuing. Invite a scorekeeper to the selected event so they can give a lead queuer access. An account can join more than one event and can have a different role in each. Volunteers can switch between events they were invited to. Removing someone from one event leaves their other event access in place. Cloud sign-ins are separate from venue accounts. The cloud scorekeeper can manage volunteer access and view the event. Lead queuers can invite only queue volunteers for the event. Queue volunteers can confirm team arrivals for a scheduled match. The **Queue check-ins** panel on the local Match control desk shows received confirmations. A confirmation does not load, ready, or start a match.
+Organizers have full access to cloud features across all events, including queuing. Invite a scorekeeper to the selected event so they can give a lead queuer access. An account can join more than one event and can have a different role in each. Volunteers can switch between events they were invited to. Removing someone from one event leaves their other event access in place. Cloud sign-ins are separate from venue accounts. The cloud scorekeeper can manage volunteer access and the queue. Lead queuers can invite queue volunteers for the event. On the **Volunteers** page, set each volunteer's first name and assign them to a field or **All fields**. The field assignment limits which matches they can update.
 
-If the venue loses internet, continue running the event in local Spark. Volunteers see the latest synced schedule on the cloud site, along with the last sync time. Check-ins reach the desk after it reconnects if the match and team assignment still apply. If a lineup or team number changes, have the queue volunteer re-confirm the current assignment. Use radio or paper if the field crew needs arrival confirmation during an outage.
+### Live queuing
+
+Open **Queuing** on the local scorekeeper desk or in Spark Cloud. Filter by field and use **Show completed** to review matches already through the queue. Each field summary shows the current match, On Deck slot, and Queuing slot.
+
+Call a match with **Queue**, move it **On deck**, then **Send to field** and **Complete**. Each field has one Queuing slot, one On Deck slot, and one On Field slot. Queue actions track where the teams are. Use **Match control** to load, Ready, start, and stop the match. The desk still shows field activity and active timers while you work in Queuing.
+
+Queue volunteers can mark a team **Here**, or open **Queuer view** to see the next waiting team for their field. **On their way** and **Can’t find them** update the board for the lead queuer. An unassigned TBD slot has no arrival action.
+
+If the venue loses internet, continue running the event in local Spark. Volunteers see the latest synced schedule on the cloud site, along with the last sync time. Cloud queue updates reach the desk after it reconnects if the match and team assignment still apply. Local queue actions require a cloud connection. If a lineup or team number changes, have the queue volunteer re-confirm the current assignment. Use radio or paper if the field crew needs arrival confirmation during an outage.
 
 Every event uses its own link and setup code. Each local Spark event remains connected to its own cloud event regardless of which event someone opens in the browser. If you replace a local event database, Spark pauses that database’s previous cloud connection. Check the cloud and venue event records before reusing their data.
 

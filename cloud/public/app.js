@@ -22,6 +22,7 @@ const menu = {
   teams: ['Teams', 'people'],
   setup: ['Event setup', 'settings'],
   queuing: ['Queuing', 'check'],
+  queuer: ['Queuer view', 'people'],
   volunteers: ['Volunteers', 'people']
 };
 const icons = {
@@ -52,6 +53,9 @@ let mutating = false;
 let reading = false;
 let requestEpoch = 0;
 let cloudOffline = false;
+let queueFilter = '';
+let queueFieldFilter = '';
+let queueCompleted = false;
 
 function node(tag, attributes = {}, ...children) {
   const element = document.createElement(tag);
@@ -137,7 +141,9 @@ async function api(path, { method = 'GET', data } = {}) {
 
 const organizer = () => user?.role === 'organizer';
 const eventRole = () => eventView?.role || events.find(event => event.eventId === selectedEventId)?.role;
-const canQueue = () => organizer() || ['queuer', 'queueLead'].includes(eventRole());
+const canOrganizeQueue = () => ['organizer', 'scorekeeper', 'queueLead'].includes(eventRole());
+const canQueue = () => canOrganizeQueue() || eventRole() === 'queuer';
+const queueAssignmentField = () => organizer() ? null : eventView?.assignment?.fieldId || null;
 const canManageAccess = () => !!eventView && ['organizer', 'scorekeeper', 'queueLead'].includes(eventRole());
 const isDraft = () => eventRole() === 'organizer' && eventView?.phase === 'draft';
 
@@ -160,12 +166,15 @@ function latestEvent(next) {
   if (next.phase === 'live') setupCode = null;
 }
 
-function setEventLocation(id, mode) {
+const wantsQueuerView = () => new URLSearchParams(location.search).get('view') === 'queuer';
+
+function setEventLocation(id, mode, queuerView = false) {
   linkedEvent = id;
   const path = id ? '/event/' + encodeURIComponent(id) : '/';
-  if (location.pathname === path && !location.search) return;
-  if (mode === 'push') history.pushState(null, '', path);
-  else history.replaceState(null, '', path);
+  const search = id && queuerView ? '?view=queuer' : '';
+  if (location.pathname === path && location.search === search) return;
+  if (mode === 'push') history.pushState(null, '', path + search);
+  else history.replaceState(null, '', path + search);
 }
 
 function timeLabel(ms) {
@@ -216,6 +225,8 @@ function clearSession() {
   setupCode = null;
   issuedInvite = null;
   queueFilter = '';
+  queueFieldFilter = '';
+  queueCompleted = false;
   cloudOffline = false;
   requestEpoch++;
   editingDialog?.close();
@@ -238,7 +249,7 @@ function showLogin() {
         email: data.get('email'), password: data.get('password')
       } });
       inviteToken = null;
-      if (accepting && result.eventId) setEventLocation(result.eventId, 'replace');
+      if (accepting && result.eventId) setEventLocation(result.eventId, 'replace', wantsQueuerView());
       await openSession(result.user);
     } catch (error) {
       setMessage(error.message, true);
@@ -308,9 +319,10 @@ function endSession() {
 async function selectEvent(id, historyMode = 'push') {
   if (!user || inviteToken) return;
   if (mutating) {
-    setEventLocation(selectedEventId, 'replace');
+    setEventLocation(selectedEventId, 'replace', page === 'queuer');
     return;
   }
+  const showQueuer = id === linkedEvent && wantsQueuerView();
   const epoch = ++requestEpoch;
   editingDialog?.close();
   eventView = null;
@@ -318,12 +330,14 @@ async function selectEvent(id, historyMode = 'push') {
   setupCode = null;
   issuedInvite = null;
   queueFilter = '';
+  queueFieldFilter = '';
+  queueCompleted = false;
   cloudOffline = false;
   selectionError = '';
   selectionUnavailable = false;
   selectedEventId = id;
   selectionPending = !!id;
-  setEventLocation(id, historyMode);
+  setEventLocation(id, historyMode, showQueuer);
   setMessage('');
   render();
   if (!id) return;
@@ -338,7 +352,9 @@ async function selectEvent(id, historyMode = 'push') {
     const next = await eventApi('/event');
     if (epoch !== requestEpoch) return;
     latestEvent(next);
-    page = isDraft() ? 'setup' : 'schedule';
+    page = canQueue() && (showQueuer || eventRole() === 'queuer' && next.phase === 'live') ? 'queuer'
+      : isDraft() ? 'setup' : 'schedule';
+    setEventLocation(id, 'replace', page === 'queuer');
   } catch (error) {
     if (epoch !== requestEpoch) return;
     if (error.status === 401) {
@@ -390,6 +406,7 @@ function eventPlan() { return eventView.plan; }
 
 function navigate(next) {
   page = next;
+  setEventLocation(selectedEventId, 'replace', page === 'queuer');
   setupCode = next === 'setup' ? setupCode : null;
   issuedInvite = next === 'volunteers' ? issuedInvite : null;
   setMessage('');
@@ -427,7 +444,7 @@ function eventPicker() {
 
 function showSidebar() {
   const destinations = eventView ? ['schedule', 'teams',
-    ...(canQueue() ? ['queuing'] : []),
+    ...(canQueue() ? ['queuing', 'queuer'] : []),
     ...(eventRole() === 'organizer' ? ['setup'] : []),
     ...(canManageAccess() ? ['volunteers'] : [])] : [];
   return node('aside', { className: 'sidebar' }, brand(), eventPicker(),
@@ -459,7 +476,7 @@ function render() {
   const event = eventPlan().event;
   const date = [eventDateLabel(event.date), event.timeZone].filter(Boolean).join(' · ');
   const panel = {
-    schedule: schedulePanel, teams: teamsPanel, setup: setupPanel, queuing: queuePanel, volunteers: accessPanel
+    schedule: schedulePanel, teams: teamsPanel, setup: setupPanel, queuing: queuePanel, queuer: queuerPanel, volunteers: accessPanel
   }[page]();
   document.title = `${menu[page][0]} · ${event.name} · Spark Cloud`;
   app.replaceChildren(node('div', { className: 'shell' }, showSidebar(),
@@ -469,7 +486,16 @@ function render() {
       node('div', { className: 'content' }, node('header', { className: 'page-heading' }, node('div', {},
         node('h1', { tabIndex: -1 }, page === 'schedule' ? event.name : menu[page][0]),
         date ? node('p', {}, date) : null)), notice(), panel))));
+  const nav = app.querySelector('.nav-list');
+  const selected = nav?.querySelector('[aria-current="page"]');
+  if (selected && nav.scrollWidth > nav.clientWidth) {
+    const bar = nav.getBoundingClientRect();
+    const item = selected.getBoundingClientRect();
+    if (item.left < bar.left) nav.scrollLeft -= bar.left - item.left;
+    else if (item.right > bar.right) nav.scrollLeft += item.right - bar.right;
+  }
   updateSync();
+  updateQueueClocks();
 }
 
 async function refreshEvent() {
@@ -483,8 +509,8 @@ async function refreshEvent() {
     const roleChanged = next.role !== eventView.role;
     const phaseChanged = next.phase !== eventView.phase;
     const changed = phaseChanged || next.draftRevision !== eventView.draftRevision ||
-      JSON.stringify(next.plan) !== JSON.stringify(eventView.plan) ||
-      JSON.stringify(next.queue) !== JSON.stringify(eventView.queue);
+      ['plan', 'queue', 'queueStages', 'queueTasks', 'liveFields', 'assignment'].some(key =>
+        JSON.stringify(next[key]) !== JSON.stringify(eventView[key]));
     latestEvent(next);
     if ((phaseChanged || roleChanged) && editingDialog?.hasAttribute('data-event-draft') && !isDraft()) {
       editingDialog.close();
@@ -494,11 +520,19 @@ async function refreshEvent() {
       access = null;
       issuedInvite = null;
       if (eventRole() !== 'organizer') setupCode = null;
-      if ((page === 'setup' && eventRole() !== 'organizer') || (page === 'queuing' && !canQueue()) ||
+      if ((page === 'setup' && eventRole() !== 'organizer') || (['queuing', 'queuer'].includes(page) && !canQueue()) ||
           (page === 'volunteers' && !canManageAccess())) page = 'schedule';
     }
-    if (phaseChanged || roleChanged || (changed && !editingDialog && page !== 'volunteers')) render();
-    else updateSync();
+    if (phaseChanged || roleChanged || (changed && !editingDialog && page !== 'volunteers')) {
+      const focused = document.activeElement;
+      const searchSelection = focused?.matches('[data-queue-search]') ? [focused.selectionStart, focused.selectionEnd] : null;
+      render();
+      if (searchSelection) {
+        const search = app.querySelector('[data-queue-search]');
+        search?.focus({ preventScroll: true });
+        search?.setSelectionRange(...searchSelection);
+      }
+    } else { updateSync(); updateQueueClocks(); }
   } catch (error) {
     if (epoch !== requestEpoch) return;
     if (error.status === 401) endSession();
@@ -509,6 +543,7 @@ async function refreshEvent() {
     } else {
       cloudOffline = true;
       updateSync();
+      updateQueueClocks();
     }
   } finally {
     reading = false;
@@ -987,81 +1022,280 @@ async function cancelSetupCode(event) {
   }
 }
 
-let queueFilter = '';
-function queuePanel() {
-  if (eventView.phase !== 'live') return panel('Team arrivals', null, null,
-    node('p', { className: 'empty' }, 'Team check-ins open after the scorekeeper connects local Spark.'));
-  const { matches, teams } = eventPlan();
+const stages = {
+  soon: { label: 'Queuing soon', next: 'queuing', action: 'Queue' },
+  queuing: { label: 'Now queuing', next: 'on-deck', action: 'On deck' },
+  'on-deck': { label: 'On deck', next: 'on-field', action: 'Send to field' },
+  'on-field': { label: 'On field', next: 'complete', action: 'Complete' },
+  complete: { label: 'Completed' }
+};
+const fieldStatusLabels = {
+  running: 'Match running', countdown: 'Starting soon', ready: 'Match ready',
+  loaded: 'Match loaded', next: 'Up next', current: 'Current match', stopped: 'Match stopped',
+  done: 'Match complete', error: 'Field needs attention'
+};
+const teamStatusLabels = {
+  present: '✓ Here', waiting: 'Waiting', 'on-the-way': 'On their way', 'not-found': 'Can’t find them'
+};
+const queueFieldLabel = id => eventPlan().fields.find(field => field.id === id)?.name || 'Unassigned field';
+
+function queueData() {
+  const { matches, teams, fields } = eventPlan();
+  const fieldIds = new Set(fields.map(field => field.id));
   const teamMap = new Map(teams.filter(team => team.number !== tbdTeam).map(team => [team.number, team.name]));
-  const eligible = matches.filter(match => ['Robot Round', 'Practice'].includes(match.type)
-      && [match.teamA, match.teamB].some(team => teamMap.has(team)))
-    .sort((a, b) => scheduleTime(a.time) - scheduleTime(b.time));
-  if (!eligible.length) return panel('Team arrivals', null, null,
-    node('p', { className: 'empty' }, 'No matches with assigned teams are available.'));
-  const cards = node('div', { className: 'queue-list' });
-  const filter = node('input', {
-    value: queueFilter, type: 'search', placeholder: 'Match name or team number',
-    oninput: event => {
-      queueFilter = event.currentTarget.value;
-      fill();
-    }
-  });
-  function fill() {
-    const search = queueFilter.trim().toLowerCase();
-    const visible = eligible.filter(match => !search || [
-      match.name, match.teamA, match.teamB, teamMap.get(match.teamA), teamMap.get(match.teamB)
-    ].some(value => String(value || '').toLowerCase().includes(search)));
-    const groups = new Map();
-    for (const entry of eventView.queue) {
-      if (entry.present) {
-        if (!groups.has(entry.matchId)) groups.set(entry.matchId, new Set());
-        groups.get(entry.matchId).add(entry.teamNumber);
-      }
-    }
-    cards.replaceChildren(...visible.map(match => node('section', { className: 'panel queue-card' },
-      node('h2', {}, match.name),
-      node('p', { className: 'hint' }, node('span', { className: 'mono' }, match.time || '—'),
-        match.fieldId ? [' · ', formatMatchField(match.fieldId)] : null),
-      Array.from(new Set([match.teamA, match.teamB])).filter(team => teamMap.has(team)).map(team => {
-        const present = groups.get(match.id)?.has(team) || false;
-        return node('div', { className: 'queue-row' }, teamDisplay(team, (match.teamA === team ? match.wildcardA : match.wildcardB) === true),
-          button(present ? 'Present' : 'Mark present', event => setArrival(event, match, team, !present), {
-            variant: present ? 'primary' : '', iconName: present ? 'check' : undefined, 'aria-pressed': String(present),
-            'aria-label': 'Team ' + team + ' present for ' + match.name
-          }));
-      }))));
-    if (!visible.length) cards.append(node('p', { className: 'empty' }, 'No matches fit this search.'));
+  const byMatch = new Map(matches.map(match => [match.id, match]));
+  const stageMap = new Map((eventView.queueStages || []).filter(entry => Object.hasOwn(stages, entry.stage))
+    .map(entry => [entry.matchId, entry.stage]));
+  const stageFor = match => stageMap.get(match.id) || 'soon';
+  const live = new Map((eventView.liveFields || []).map(entry => [entry.fieldId, entry]));
+  const occupying = new Map();
+  for (const [matchId, stage] of stageMap) {
+    const match = byMatch.get(matchId);
+    if (match) occupying.set(JSON.stringify([match.fieldId, stage]), match);
   }
-  fill();
-  return node('div', { className: 'stack' },
-    node('section', { className: 'panel panel-pad' }, panelHeading('Team arrivals'),
-      node('p', { className: 'hint' }, 'Confirm arrivals here. The venue desk receives the latest check-ins when it syncs.'),
-      node('label', { className: 'extra-actions' }, 'Find a match or team', filter)),
-    cards);
+  const occupyingStage = (fieldId, stage) => occupying.get(JSON.stringify([fieldId, stage]));
+  const teamKey = (matchId, number) => JSON.stringify([matchId, number]);
+  const present = new Set((eventView.queue || []).filter(entry => entry.present)
+    .map(entry => teamKey(entry.matchId, entry.teamNumber)));
+  const tasks = new Map((eventView.queueTasks || []).map(entry => [teamKey(entry.matchId, entry.teamNumber), entry.status]));
+  const slotStatus = (match, number) => {
+    const key = teamKey(match.id, number);
+    return present.has(key) ? 'present' : tasks.get(key) || 'waiting';
+  };
+  const eligible = matches.filter(match => ['Robot Round', 'Practice'].includes(match.type)
+      && fieldIds.has(match.fieldId))
+    .sort((a, b) => scheduleTime(a.time) - scheduleTime(b.time));
+  return { fields, teamMap, byMatch, live, occupyingStage, stageFor, slotStatus, eligible };
 }
 
-async function setArrival(event, match, teamNumber, present) {
-  if (mutating) return;
-  const control = event.currentTarget;
-  const accessibleName = control.getAttribute('aria-label');
-  control.disabled = true;
-  try {
-    latestEvent(await write(() => eventApi('/queue', { method: 'PUT', data: { matchId: match.id, teamNumber, present } })));
-    setMessage(present
-      ? 'Team ' + teamNumber + ' marked present in Spark Cloud.'
-      : 'Team ' + teamNumber + ' arrival cleared in Spark Cloud.');
-    if (page === 'queuing') {
+function currentFieldFilter() {
+  return queueAssignmentField() || (eventPlan().fields.some(field => field.id === queueFieldFilter) ? queueFieldFilter : '');
+}
+
+function queueFieldFilters(selected, fields) {
+  const assigned = queueAssignmentField();
+  if (assigned) return node('span', { className: 'queue-assigned' }, 'Assigned to ', formatMatchField(assigned));
+  function choice(id, name) {
+    return button(name, () => {
+      queueFieldFilter = id;
       render();
-      const replacement = Array.from(app.querySelectorAll('.queue-row button'))
-        .find(element => element.getAttribute('aria-label') === accessibleName);
-      replacement?.focus({ preventScroll: true });
+      Array.from(app.querySelectorAll('[data-queue-field]'))
+        .find(control => control.getAttribute('data-queue-field') === id)?.focus({ preventScroll: true });
+    }, { size: 'small', 'aria-pressed': String(id === selected), 'data-queue-field': id });
+  }
+  return node('div', { className: 'queue-filters', role: 'group', 'aria-label': 'Filter by field' },
+    choice('', 'All fields'), fields.map(field => choice(field.id, field.name)));
+}
+
+function hasFreshFieldStatus() {
+  return !cloudOffline && Number.isFinite(eventView?.lastSyncedAt) && Date.now() - eventView.lastSyncedAt < 30000;
+}
+
+function updateQueueClocks() {
+  if (!['queuing', 'queuer'].includes(page) || !eventView) return;
+  const fresh = hasFreshFieldStatus();
+  for (const clock of app.querySelectorAll('[data-queue-deadline]')) {
+    const seconds = Math.max(0, Math.ceil((Number(clock.dataset.queueDeadline) - Date.now()) / 1000));
+    const value = fresh ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2, '0') : '—';
+    if (clock.textContent !== value) clock.textContent = value;
+  }
+  for (const status of app.querySelectorAll('[data-queue-live-status]')) {
+    const value = fresh ? status.dataset.queueLiveStatus : 'Field status delayed';
+    if (status.textContent !== value) status.textContent = value;
+  }
+}
+
+function fieldStatus(fieldId, view, compact = false) {
+  const entry = view.live.get(fieldId);
+  const current = entry && view.byMatch.get(entry.matchId);
+  const label = entry?.status && fieldStatusLabels[entry.status]
+    ? fieldStatusLabels[entry.status] : entry ? 'No match loaded' : 'Field status unavailable';
+  const timed = ['running', 'countdown'].includes(entry?.status) && Number.isFinite(entry.deadlineAt);
+  const attrs = { className: 'queue-position queue-position-live' };
+  if (entry?.status === 'running' || entry?.status === 'countdown') attrs['data-active'] = 'true';
+  return node('div', attrs,
+    node('div', {}, compact ? formatMatchField(fieldId) : null,
+      node('span', { className: 'queue-position-label', 'data-queue-live-status': label }, label),
+      current ? node('strong', {}, current.name) : null),
+    timed ? node('strong', { className: 'queue-clock mono', 'data-queue-deadline': entry.deadlineAt }) : null);
+}
+
+function queueFieldCard(field, view) {
+  function position(stage, label) {
+    const occupied = view.occupyingStage(field.id, stage);
+    return node('div', { className: 'queue-position', 'data-stage': occupied ? stage : null },
+      node('span', { className: 'queue-position-label' }, label),
+      node('strong', {}, occupied?.name || 'Open'));
+  }
+  return node('article', { className: 'panel queue-field-card' }, node('h2', {}, formatMatchField(field.id)),
+    node('div', { className: 'queue-positions' }, fieldStatus(field.id, view),
+      position('on-deck', 'On deck'), position('queuing', 'Queuing')));
+}
+
+function blockedStage(match, stage, view) {
+  const occupied = view.occupyingStage(match.fieldId, stage);
+  if (!['soon', 'complete'].includes(stage) && occupied && occupied.id !== match.id) {
+    return queueFieldLabel(match.fieldId) + ' already has ' + occupied.name + ' ' + stages[stage].label.toLowerCase() + '.';
+  }
+  const live = view.live.get(match.fieldId);
+  if (stage === 'on-field' && ['running', 'countdown'].includes(live?.status) && live.matchId !== match.id) {
+    return 'Wait for the active match on ' + queueFieldLabel(match.fieldId) + ' to finish.';
+  }
+  return '';
+}
+
+let queueBusy = false;
+async function updateQueue(event, route, data, message) {
+  if (mutating || queueBusy) return;
+  const control = event?.currentTarget;
+  const name = control?.getAttribute('aria-label');
+  if (control) control.disabled = true;
+  queueBusy = true;
+  try {
+    const result = await write(() => eventApi(route, { method: 'PUT', data: {
+      ...data, ...(Number.isSafeInteger(eventView.revision) ? { revision: eventView.revision } : {})
+    } }));
+    latestEvent(result);
+    setMessage(message);
+    if (['queuing', 'queuer'].includes(page) && !editingDialog) {
+      render();
+      if (name) Array.from(app.querySelectorAll('button[aria-label]'))
+        .find(button => button.getAttribute('aria-label') === name)?.focus({ preventScroll: true });
     }
   } catch (error) {
+    if (!control) throw error;
     setMessage(error.message, true);
     if (error.status === 409) void refreshEvent();
   } finally {
-    control.disabled = false;
+    queueBusy = false;
+    if (control) control.disabled = false;
   }
+}
+
+function queueStageAction(event, match, from, stage) {
+  return updateQueue(event, '/queue-stage', { matchId: match.id, stage, ifStage: from },
+    stage === 'soon' ? 'Queue stage cleared for ' + match.name + '.'
+      : match.name + ' marked ' + stages[stage].label.toLowerCase() + '.');
+}
+
+function queueSlot(match, side, view, stage) {
+  const number = match['team' + side];
+  const assigned = view.teamMap.has(number);
+  const status = assigned ? view.slotStatus(match, number) : 'waiting';
+  const name = assigned ? view.teamMap.get(number) : '';
+  const content = [node('span', { className: 'queue-side', 'aria-label': 'Side ' + side }, side),
+    node('span', { className: 'queue-slot-team' },
+      node('strong', { className: 'mono' }, number || 'Unassigned'),
+      name ? node('small', {}, name + (match['wildcard' + side] === true ? ' · Wildcard' : '')) : null),
+    assigned ? node('span', { className: 'queue-slot-status' }, teamStatusLabels[status] || teamStatusLabels.waiting) : null];
+  const attrs = { className: 'queue-slot', 'data-arrival': status };
+  if (!assigned || stage === 'complete') return node('div', attrs, content);
+  return node('button', { ...attrs, type: 'button',
+    'aria-label': 'Team ' + number + ' present for ' + match.name,
+    'aria-pressed': String(status === 'present'),
+    onclick: event => updateQueue(event, '/queue',
+      { matchId: match.id, teamNumber: number, present: status !== 'present' },
+      'Team ' + number + (status === 'present' ? ' arrival cleared.' : ' marked present.'))
+  }, content);
+}
+
+function queueMatchRow(match, view, includeActions) {
+  const current = view.stageFor(match);
+  const stage = stages[current];
+  const blocker = stage.next ? blockedStage(match, stage.next, view) : '';
+  const primary = stage.next && button(stage.action, event => queueStageAction(event, match, current, stage.next), {
+    variant: 'primary', size: 'small', disabled: Boolean(blocker), title: blocker || undefined,
+    'aria-label': stage.action + ' ' + match.name
+  });
+  const options = button('···', () => openEditor('Queue stage for ' + match.name,
+    selectField('Queue stage', 'stage', current, Object.entries(stages).map(([key, option]) => [key, option.label])),
+    ({ stage: next }) => {
+      if (next === current) return;
+      const reason = blockedStage(match, next, queueData());
+      if (reason) throw new Error(reason);
+      return queueStageAction(null, match, current, next);
+    }, null, { submitText: 'Update queue stage', eventDraft: false }),
+  { size: 'small', 'aria-label': 'More queue options for ' + match.name });
+  return node('article', { className: 'queue-match-row' },
+    node('div', { className: 'queue-match-name' }, node('h3', {}, match.name),
+      node('div', { className: 'queue-match-meta' }, formatMatchField(match.fieldId), node('span', { className: 'mono' }, match.time))),
+    queueSlot(match, 'A', view, current), queueSlot(match, 'B', view, current),
+    node('div', { className: 'queue-match-actions' }, node('span', { className: 'queue-stage', 'data-stage': current }, stage.label),
+      includeActions ? node('div', { className: 'queue-row-controls' }, primary, options) : null,
+      includeActions && blocker ? node('small', { className: 'queue-blocker' }, blocker) : null));
+}
+
+function queuePanel() {
+  if (eventView.phase !== 'live') return panel('Team arrivals', null, null,
+    node('p', { className: 'empty' }, 'Team check-ins open after the scorekeeper connects local Spark.'));
+  const view = queueData();
+  const field = currentFieldFilter();
+  const includeActions = canOrganizeQueue();
+  const visibleMatches = view.eligible.filter(match => !field || match.fieldId === field);
+  const list = node('div', { className: 'panel queue-board-list', 'aria-label': 'Match queue' });
+  const search = node('input', { value: queueFilter, type: 'search', placeholder: 'Match name or team number', oninput: event => {
+    queueFilter = event.currentTarget.value;
+    displayRows();
+  } });
+  function displayRows() {
+    const filter = queueFilter.trim().toLowerCase();
+    const rows = visibleMatches.filter(match => (queueCompleted || view.stageFor(match) !== 'complete') && (!filter ||
+      [match.name, match.teamA, match.teamB, view.teamMap.get(match.teamA), view.teamMap.get(match.teamB)]
+        .some(value => String(value || '').toLowerCase().includes(filter))));
+    list.replaceChildren(...(rows.length ? rows.map(match => queueMatchRow(match, view, includeActions))
+      : [node('p', { className: 'empty' }, filter ? 'No matches fit this search.' : 'No matches in this queue view.')]));
+  }
+  displayRows();
+  const next = includeActions && visibleMatches.find(match => view.stageFor(match) === 'soon' && !blockedStage(match, 'queuing', view));
+  return node('div', { className: 'stack queue-workspace' },
+    node('div', { className: 'queue-board-tools' }, queueFieldFilters(field, view.fields),
+      node('label', { className: 'queue-completed' }, node('input', { type: 'checkbox', checked: queueCompleted,
+        onchange: event => { queueCompleted = event.currentTarget.checked; displayRows(); } }), 'Show completed')),
+    node('div', { className: 'queue-fields', 'aria-label': 'Fields' },
+      view.fields.filter(item => !field || field === item.id).map(item => queueFieldCard(item, view))),
+    node('label', { className: 'queue-search' }, 'Find a match or team', search),
+    list,
+    next ? node('footer', { className: 'queue-next' },
+      button('Queue ' + next.name, event => queueStageAction(event, next, 'soon', 'queuing'), { variant: 'primary' }),
+      node('span', {}, queueFieldLabel(next.fieldId) + ' has an open queuing slot.')) : null);
+}
+
+function queuerPanel() {
+  if (eventView.phase !== 'live') return panel('Your team', null, null,
+    node('p', { className: 'empty' }, 'This view opens after the scorekeeper connects local Spark.'));
+  const view = queueData();
+  const field = currentFieldFilter();
+  const priority = { 'on-deck': 0, queuing: 1 };
+  const calls = view.eligible.filter(match => (!field || match.fieldId === field)
+    && Object.hasOwn(priority, view.stageFor(match)))
+    .sort((a, b) => priority[view.stageFor(a)] - priority[view.stageFor(b)] || scheduleTime(a.time) - scheduleTime(b.time));
+  const next = calls.flatMap(match => ['A', 'B'].flatMap(side => {
+    const team = match['team' + side];
+    return view.teamMap.has(team) && view.slotStatus(match, team) === 'waiting' ? [{ match, side, team }] : [];
+  }))[0];
+  const fieldId = next?.match.fieldId || field || calls[0]?.fieldId;
+  const initial = (eventView.assignment?.firstName || user.email || '?').trim().charAt(0).toUpperCase();
+  const screen = node('section', { className: 'queuer-screen', 'aria-label': 'Your team' },
+      node('header', { className: 'queuer-heading' }, node('h2', {}, 'Your team'), node('span', { 'aria-hidden': 'true' }, initial)),
+      node('div', { className: 'queuer-content' },
+        fieldId ? fieldStatus(fieldId, view, true) : null,
+        next ? [node('article', { className: 'queuer-ticket' },
+          node('p', { className: 'queuer-kicker' }, 'Go find them'),
+          node('strong', { className: 'queuer-number' }, next.team),
+          node('h3', {}, view.teamMap.get(next.team)),
+          node('dl', {}, ['Match', next.match.name, 'Side', next.side, 'Starts', next.match.time].map((value, index) =>
+            node(index % 2 ? 'dd' : 'dt', {}, value)))),
+        node('div', { className: 'queuer-actions' },
+          button('On their way', event => updateQueue(event, '/queue-task', {
+            matchId: next.match.id, teamNumber: next.team, status: 'on-the-way'
+          }, 'Team ' + next.team + ' is on their way.'), { variant: 'primary' }),
+          button('Can’t find them', event => updateQueue(event, '/queue-task', {
+            matchId: next.match.id, teamNumber: next.team, status: 'not-found'
+          }, 'Team ' + next.team + ' marked as not found.')))]
+        : node('p', { className: 'queuer-idle' }, 'No team needs finding right now. Check Queuing for the full board.')));
+  const color = view.fields.find(definition => definition.id === fieldId)?.color;
+  if (/^#[a-f\d]{6}$/i.test(color)) screen.style.setProperty('--queuer-field', color);
+  return node('div', { className: 'queuer-workspace' }, queueFieldFilters(field, view.fields), screen);
 }
 
 function inviteRoles() {
@@ -1072,6 +1306,34 @@ function inviteRoles() {
     default: return [];
   }
 }
+function volunteerFieldOptions() {
+  const fields = eventPlan().fields;
+  const assigned = queueAssignmentField();
+  return assigned ? [[assigned, queueFieldLabel(assigned)]]
+    : [['', 'All fields'], ...fields.map(field => [field.id, field.name])];
+}
+
+function volunteerAssignmentFields(entry) {
+  const options = volunteerFieldOptions();
+  const fieldId = options.some(([id]) => id === entry?.fieldId) ? entry.fieldId : options[0][0];
+  return [
+    field('First name', 'firstName', entry?.firstName || '', {
+      autoComplete: 'off', maxLength: 80, placeholder: 'Alex'
+    }),
+    selectField('Field', 'fieldId', fieldId, options)
+  ];
+}
+
+function editVolunteer(entry) {
+  openEditor('Edit volunteer access', volunteerAssignmentFields(entry), async ({ firstName, fieldId }) => {
+    await write(() => eventApi('/volunteers/' + encodeURIComponent(entry.id), {
+      method: 'PUT', data: { firstName: firstName.trim(), fieldId: fieldId || null }
+    }));
+    setMessage('Volunteer assignment saved.');
+    await loadAccess();
+  }, null, { eventDraft: false });
+}
+
 function accessPanel() {
   const role = eventRole();
   const roles = inviteRoles();
@@ -1079,30 +1341,33 @@ function accessPanel() {
     ? 'Invite and manage the queuers on your crew.'
     : role === 'scorekeeper'
       ? 'Invite a lead queuer or volunteer for this event.'
-      : 'Give each volunteer an individual account and role for this event.';
+      : 'Give each volunteer an individual account, role, and field assignment for this event.';
   const invites = access?.invites || [];
   const users = access?.users || [];
   const email = field('Volunteer email address', 'email', '', {
     type: 'email', required: true, autoComplete: 'off', maxLength: 254, placeholder: 'volunteer@example.org'
   });
   const select = selectField('Role', 'role', roles[0], roles.map(value => [value, roleLabels[value]]));
+  const [firstName, fieldAssignment] = volunteerAssignmentFields();
   return node('div', { className: 'stack' },
     node('section', { className: 'panel panel-pad' }, panelHeading('Invite a volunteer', description),
-      node('form', { className: 'form-grid', onsubmit: issueInvite },
-        email, select,
+      node('form', { className: 'form-grid volunteer-invite-form', onsubmit: issueInvite },
+        firstName, email, select, fieldAssignment,
         node('div', { className: 'form-wide actions' },
           button('Create invitation', null, { type: 'submit', variant: 'primary', iconName: 'plus' }))),
       issuedInvite ? readonlySecret('Invitation link',
         eventShareLink() + '#invite=' + encodeURIComponent(issuedInvite.token),
         'Send this one-time link privately to ' + issuedInvite.email + '. Expires ' + timeLabel(issuedInvite.expiresAt) + '.') : null),
-    panel('Active volunteers', null, null, table(['Email', 'Role', 'Actions'], users.map(entry => [
-      entry.email, roleLabels[entry.role],
-      node('div', { className: 'actions' }, button('Revoke access', event => revokeAccess(event, 'volunteers', entry),
-        { size: 'small', variant: 'danger', 'aria-label': 'Revoke access for ' + entry.email }))
+    panel('Active volunteers', null, null, table(['First name', 'Email', 'Role', 'Field', 'Actions'], users.map(entry => [
+      entry.firstName || '—', entry.email, roleLabels[entry.role], entry.fieldId ? formatMatchField(entry.fieldId) : 'All fields',
+      node('div', { className: 'actions' },
+        button('Edit', () => editVolunteer(entry), { size: 'small', 'aria-label': 'Edit access for ' + entry.email }),
+        button('Revoke access', event => revokeAccess(event, 'volunteers', entry),
+          { size: 'small', variant: 'danger', 'aria-label': 'Revoke access for ' + entry.email }))
     ]), access ? 'No active volunteers you can manage.' : 'Loading volunteer access…')),
     panel('Pending invitations', null, access ? null : button('Refresh', loadAccess, { size: 'small' }),
-      table(['Email', 'Role', 'Expires', 'Actions'], invites.map(entry => [
-        entry.email, roleLabels[entry.role], timeLabel(entry.expiresAt),
+      table(['First name', 'Email', 'Role', 'Field', 'Expires', 'Actions'], invites.map(entry => [
+        entry.firstName || '—', entry.email, roleLabels[entry.role], entry.fieldId ? formatMatchField(entry.fieldId) : 'All fields', timeLabel(entry.expiresAt),
         node('div', { className: 'actions' }, button('Cancel invitation', event => revokeAccess(event, 'invites', entry),
           { size: 'small', variant: 'danger', 'aria-label': 'Cancel invitation for ' + entry.email }))
       ]), access ? 'No pending invitations you can manage.' : 'Loading invitations…')));
@@ -1129,6 +1394,8 @@ async function issueInvite(event) {
   const form = event.currentTarget;
   const submit = form.querySelector('button[type="submit"]');
   const details = Object.fromEntries(new FormData(form));
+  details.firstName = details.firstName.trim();
+  details.fieldId ||= null;
   submit.disabled = true;
   try {
     issuedInvite = { ...await write(() => eventApi('/invites', { method: 'POST', data: details })), email: details.email };
@@ -1197,6 +1464,7 @@ async function initialize() {
 void initialize();
 setInterval(refreshEvent, 8000);
 setInterval(refreshEventList, 30000);
+setInterval(updateQueueClocks, 1000);
 document.addEventListener('visibilitychange', refreshEvent);
 window.addEventListener('popstate', () => {
   linkedEvent = eventFromLocation();
