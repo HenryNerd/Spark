@@ -24,6 +24,7 @@ import { matchDuration, matchSecondsRemaining, secondsRemaining, validMatchDurat
 import { SponsorsPage, SponsorSlideshow } from './sponsors.jsx';
 import { CompanionSettings } from './companion-settings.jsx';
 import { CloudCheckIns, CloudSettings } from './cloud-settings.jsx';
+import { LiveQueue } from './live-queue.jsx';
 import { NexusBoundary, NexusSettings, NexusResultsQueue, NexusResultsScene } from './nexus.jsx';
 import { EventFiles } from './event-files.jsx';
 import { AudienceThemeSettings } from './audience-background.jsx';
@@ -321,7 +322,7 @@ function App({ user, logout, refreshAuth }) {
     if (data && setupOpen === null) setSetupOpen(setupStatus === 'pending');
   }, [data, setupOpen, setupStatus]);
   const controller = screen === 'controller' && !readOnly;
-  const pageTitle = controller ? 'Match Controller' : { control: 'Match control', announcer: 'Announcer', schedule: 'Schedule', teams: 'Teams', awards: 'Awards', volunteers: 'Volunteers', sponsors: 'Sponsors', setup: 'Settings' }[page] || 'Match control';
+  const pageTitle = controller ? 'Match Controller' : { control: 'Match control', queuing: 'Queuing', announcer: 'Announcer', schedule: 'Schedule', teams: 'Teams', awards: 'Awards', volunteers: 'Volunteers', sponsors: 'Sponsors', setup: 'Settings' }[page] || 'Match control';
   usePageTitle(screen === 'audience' || screen === 'field' ? null : showSetup && !controller ? 'Event setup' : pageTitle, data?.event?.name);
   const [modal, setModal] = useState(null);
   useEffect(() => {
@@ -343,7 +344,7 @@ function App({ user, logout, refreshAuth }) {
   if (showSetup) return <EventSetup key={generation} data={data} revision={revision} generation={generation} saveConfirmed={saveConfirmed} online={online} saving={saving}
     notice={notice} onDone={() => { setSetupOpen(false); setPage('control'); }} />;
 
-  const nav = [['control', 'Match control', 'dashboard'], ['announcer', 'Announcer', 'microphone'], ['schedule', 'Schedule', 'schedule'], ['teams', 'Teams', 'teams'], ['awards', 'Awards', 'award'], ['volunteers', 'Volunteers', 'teams'], ['sponsors', 'Sponsors', 'handshake'], ['setup', 'Settings', 'settings']].filter(([key]) => !readOnly || ['announcer', 'schedule'].includes(key));
+  const nav = [['control', 'Match control', 'dashboard'], ['queuing', 'Queuing', 'teams'], ['announcer', 'Announcer', 'microphone'], ['schedule', 'Schedule', 'schedule'], ['teams', 'Teams', 'teams'], ['awards', 'Awards', 'award'], ['volunteers', 'Volunteers', 'teams'], ['sponsors', 'Sponsors', 'handshake'], ['setup', 'Settings', 'settings']].filter(([key]) => !readOnly || ['announcer', 'schedule'].includes(key));
   const title = nav.find(([key]) => key === page)?.[1] || 'Match control';
   const resumeSetup = setupAvailable ? () => { setModal(null); setSetupOpen(true); } : undefined;
   const eventMatches = data.matches;
@@ -366,7 +367,7 @@ function App({ user, logout, refreshAuth }) {
     </aside>
     <main className="main-area">
       <header className="topbar"><div className="breadcrumb"><span>{data.event.name}</span><Icon name="chevron" size={14} /><b>{title}</b></div><div className="top-actions"><span className="date-pill"><span className="tiny-dot" /> Event day · {data.event.date}</span><button className="button button-muted" onClick={() => openDisplay('audience')}><Icon name="monitor" size={16} /> Audience display</button>{!readOnly && <span className="button button-primary top-save" role="status"><Icon name="check" size={15} /> {saving ? 'Saving…' : 'Saved to database'}</span>}</div></header>
-      <ReadOnly.Provider value={readOnly}><fieldset className="event-controls" disabled={!online}><div className="content-wrap">{page === 'control' && <ControlPage key={generation} data={data} save={save} saving={saving} saveConfirmed={saveConfirmed} now={now} driftMs={clock.driftMs} online={online} setModal={setModal} openDisplay={openDisplay} go={go} resumeSetup={resumeSetup} />}{page === 'announcer' && <AnnouncerPage key={generation} data={data} saveReadiness={saveReadiness} now={now} />}{page === 'schedule' && <SchedulePage data={data} save={save} now={now} setModal={setModal} />}{page === 'teams' && <TeamsPage data={data} save={save} setModal={setModal} />}{page === 'awards' && <AwardsPage data={data} save={save} setModal={setModal} />}{page === 'sponsors' && !readOnly && <SponsorsPage data={data} save={save} Button={Button} PageHeading={PageHeading} />}{page === 'setup' && <SetupPage key={generation} data={data} revision={revision} generation={generation} save={save} saveConfirmed={saveConfirmed} saveEventFile={saveEventFile} saving={saving} online={online} resumeSetup={resumeSetup} setModal={setModal} />}{page === 'volunteers' && !readOnly && <VolunteersPage currentUserId={user.id} refreshAuth={refreshAuth} />}</div></fieldset></ReadOnly.Provider>
+      <ReadOnly.Provider value={readOnly}><fieldset className="event-controls" disabled={!online}><div className="content-wrap">{page === 'control' && <ControlPage key={generation} data={data} save={save} saving={saving} saveConfirmed={saveConfirmed} now={now} driftMs={clock.driftMs} online={online} setModal={setModal} openDisplay={openDisplay} go={go} resumeSetup={resumeSetup} />}{page === 'queuing' && !readOnly && <LiveQueue key={generation} {...{ data, now, online, Button, PageHeading }} openSettings={() => go('setup')} />}{page === 'announcer' && <AnnouncerPage key={generation} data={data} saveReadiness={saveReadiness} now={now} />}{page === 'schedule' && <SchedulePage data={data} save={save} now={now} setModal={setModal} />}{page === 'teams' && <TeamsPage data={data} save={save} setModal={setModal} />}{page === 'awards' && <AwardsPage data={data} save={save} setModal={setModal} />}{page === 'sponsors' && !readOnly && <SponsorsPage data={data} save={save} Button={Button} PageHeading={PageHeading} />}{page === 'setup' && <SetupPage key={generation} data={data} revision={revision} generation={generation} save={save} saveConfirmed={saveConfirmed} saveEventFile={saveEventFile} saving={saving} online={online} resumeSetup={resumeSetup} setModal={setModal} />}{page === 'volunteers' && !readOnly && <VolunteersPage currentUserId={user.id} refreshAuth={refreshAuth} />}</div></fieldset></ReadOnly.Provider>
     </main>
     {modal === 'setup-awards' ? <AwardSetup key={generation} awards={data.awards} online={online} saveConfirmed={saveConfirmed} close={() => setModal(null)} /> : modal && <Modal key={generation} type={modal} data={data} now={now} save={save} saveConfirmed={saveConfirmed} saveMatchEdit={saveMatchEdit} close={() => setModal(null)} setModal={setModal} openDisplay={openDisplay} />}
   </div>;

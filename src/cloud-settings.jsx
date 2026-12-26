@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import './cloud-settings.css';
 
 const endpoint = '/api/cloud';
@@ -10,31 +10,38 @@ const states = {
   'needs-attention': 'Needs attention',
 };
 
-async function request(path, options) {
+export async function requestCloud(path, options) {
   const response = await fetch(endpoint + path, { cache: 'no-store', ...options });
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || 'Spark Cloud is unavailable. Try again.');
   return result;
 }
 
-function useCloudStatus(enabled) {
-  const [status, setStatus] = useState(null);
+export function useCloudStatus(enabled) {
+  const [status, setSnapshot] = useState(null);
   const [error, setError] = useState('');
+  const version = useRef(0);
+  const setStatus = useCallback(result => {
+    version.current++;
+    setSnapshot(result);
+    setError('');
+  }, []);
   useEffect(() => {
     if (!enabled) return;
     const controller = new AbortController();
     let timer;
     const refresh = async () => {
+      const requestedVersion = version.current;
       try {
-        const result = await request('/status', { signal: controller.signal });
-        if (!controller.signal.aborted) {
-          setStatus(result);
+        const result = await requestCloud('/status', { signal: controller.signal });
+        if (!controller.signal.aborted && requestedVersion === version.current) {
+          setSnapshot(result);
           setError('');
         }
         if (!controller.signal.aborted) timer = window.setTimeout(refresh, result.configured ? 5000 : 20000);
         return;
       } catch (err) {
-        if (!controller.signal.aborted) setError(err.message);
+        if (!controller.signal.aborted && requestedVersion === version.current) setError(err.message);
       }
       if (!controller.signal.aborted) timer = window.setTimeout(refresh, 5000);
     };
@@ -47,7 +54,7 @@ function useCloudStatus(enabled) {
   return { status, setStatus, error };
 }
 
-function externalLink(url) {
+export function externalLink(url) {
   try {
     const link = new URL(url);
     return ['https:', 'http:'].includes(link.protocol) ? link.href : '';
@@ -82,7 +89,7 @@ export function CloudSettings({ Button, online, revision, generation, saving, ca
     event.preventDefault();
     if (disabled || !setupAllowed) return;
     void run(async () => {
-      const result = await request('/setup', {
+      const result = await requestCloud('/setup', {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'if-match': `"${revision}"`, 'x-spark-generation': generation },
         body: JSON.stringify({ cloudUrl: url.trim(), setupCode: code.trim() }),
@@ -96,7 +103,7 @@ export function CloudSettings({ Button, online, revision, generation, saving, ca
   function disconnect() {
     if (!window.confirm('Clear the previous cloud setup from this Spark server? Local event data will stay on this server.')) return;
     void run(async () => {
-      setStatus(await request('/disconnect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }));
+      setStatus(await requestCloud('/disconnect', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }));
       setNotice('Previous cloud setup cleared.');
     });
   }

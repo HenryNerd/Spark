@@ -1,0 +1,46 @@
+.live-queue-board { grid-column: 1 / -1; display: grid; gap: 12px; min-width: 0; }
+.live-queue-toolbar { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.live-queue-show { display: flex; align-items: center; gap: 6px; font-size: .8125rem; }
+.live-queue-empty { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 16px; }
+.live-queue-empty p, .live-queue-notice { font-size: .875rem; color: var(--muted); margin: 0; }
+.live-queue-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 12px; }
+.live-queue-field { padding: 12px; min-width: 0; }
+.live-queue-field h2 { display: flex; align-items: center; gap: 6px; margin: 0 0 8px; font-size: .925rem; }
+.live-queue-lanes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 5px; }
+.live-queue-lane { display: grid; gap: 2px; padding: 7px 8px; background: var(--wash); border-radius: 6px; min-width: 0; }
+.live-queue-lane b { font-size: .8125rem; overflow-wrap: anywhere; }
+.live-queue-lane small { font-size: .7rem; }
+.live-queue-lane time { font-family: var(--mono); }
+.live-queue-lane.is-active, .live-queue-badge.is-on-field { color: #fff; background: #17392f; }
+.live-queue-lane.is-on-deck, .live-queue-badge.is-on-deck { color: #704514; background: #fde7ca; }
+.live-queue-lane.is-queuing, .live-queue-badge.is-queuing { color: #624721; background: #ffda61; }
+.live-queue-row { display: grid; grid-template-columns: minmax(110px, .8fr) repeat(2, minmax(150px, 1fr)) minmax(195px, auto); align-items: center; gap: 8px; padding: 9px 12px; }
+.live-queue-row + .live-queue-row { border-top: 1px solid var(--line); }
+.live-queue-row:hover { background: #f9fbfa; }
+.live-queue-match, .live-queue-team-name { min-width: 0; display: grid; gap: 2px; }
+.live-queue-match b, .live-queue-team-name b { font-size: .875rem; overflow-wrap: anywhere; }
+.live-queue-match small, .live-queue-team-name small { font-size: .72rem; color: var(--muted); overflow-wrap: anywhere; }
+.live-queue-match small { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.live-queue-team { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 5px; padding: 4px 6px; border: 1px solid var(--line); border-radius: 7px; min-width: 0; }
+.live-queue-team.is-here { background: #eaf7ef; border-color: #b5dfc6; }
+.live-queue-team.is-on-the-way { background: #fff6df; }
+.live-queue-team.is-not-found { background: #fef2f2; }
+.live-queue-side { background: #17392f; color: white; padding: 1px 4px; border-radius: 4px; font: .75rem var(--mono); }
+.live-queue-team .button { padding-inline: 3px; font-size: .72rem; max-width: 80px; white-space: normal; }
+.live-queue-row-actions { display: flex; align-items: center; justify-content: end; gap: 6px; flex-wrap: wrap; }
+.live-queue-badge { padding: 3px 7px; background: var(--wash); border-radius: 12px; font-size: .72rem; font-weight: 650; white-space: nowrap; }
+.live-queue-menu { position: relative; }
+.live-queue-menu summary { cursor: pointer; list-style: none; padding: 0 7px; border: 1px solid var(--line); border-radius: 6px; }
+.live-queue-menu summary::-webkit-details-marker { display: none; }
+.live-queue-menu[open] .button { position: absolute; right: 0; top: calc(100% + 3px); z-index: 2; white-space: nowrap; box-shadow: 0 3px 10px #0002; }
+.live-queue-reason { grid-column: 1 / -1; text-align: end; color: var(--muted); }
+.live-queue-next { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; padding: 9px 12px; background: #17392f; color: white; border-radius: 7px; font-size: .8125rem; }
+@media (max-width: 1000px) {
+  .live-queue-row { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .live-queue-match, .live-queue-row-actions { grid-column: 1 / -1; }
+  .live-queue-row-actions { justify-content: start; }
+  .live-queue-reason { text-align: start; }
+}
+@media (max-width: 420px) {
+  .live-queue-row { grid-template-columns: minmax(0, 1fr); }
+}
