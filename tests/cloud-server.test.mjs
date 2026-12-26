@@ -118,7 +118,7 @@ test('scorekeepers can delegate queue leads and each lead manages only their own
   const base = { eventId, generation: 'venue-generation', revision: 1 };
   await request('/bridge/activate', { json: { ...base, plan }, headers: bridge });
   const checkIn = { matchId: 'match', teamNumber: '101', present: true };
-  await request('/queue', { method: 'PUT', json: checkIn, headers: scorekeeper, status: 403 });
+  await request('/queue', { method: 'PUT', json: checkIn, headers: scorekeeper });
   await request('/queue', { method: 'PUT', json: { ...checkIn, teamNumber: '103' }, headers: queued, status: 409 });
   await request('/queue', { method: 'PUT', json: checkIn, headers: organizer });
   await request('/queue', { method: 'PUT', json: checkIn, headers: queued });
@@ -148,6 +148,115 @@ test('materializing an event leaves timers and production assets local', () => {
   assert.equal(materialized.matches[0].status, 'scheduled');
   assert.equal(materialized.matches[0].countdownDeadlineAt, undefined);
   assert.deepEqual(cloudPlanFor(materialized), plan);
+});
+
+test('live queuing is field-scoped and the venue bridge carries only queue and live-field status', async t => {
+  const { request } = await cloud(t);
+  const { cookie } = await request('/login', { json: { email: 'organizer@example.test', password: accountPassword } });
+  const organizer = { cookie };
+  const first = plan.matches[0];
+  const nextPlan = {
+    ...plan,
+    fields: [...plan.fields, { id: 'blue', name: 'Blue Field', color: '#2277cc' }],
+    matches: [
+      first,
+      { ...first, id: 'next', name: 'Next match' },
+      { ...first, id: 'other', name: 'Blue match', fieldId: 'blue' },
+      { ...first, id: 'tbd', name: 'Unassigned match', teamB: 'TBD' }
+    ]
+  };
+  const { data: { eventId } } = await request('/event', {
+    method: 'PUT', json: { draftRevision: 0, plan: nextPlan }, headers: organizer
+  });
+  const scoped = '/events/' + eventId;
+  async function invite(headers, input) {
+    const { data: { token } } = await request(scoped + '/invites', { json: input, headers, status: 201 });
+    const accepted = await request('/invites/accept', { json: { token, password: accountPassword } });
+    return { id: accepted.data.user.id, headers: { cookie: accepted.cookie } };
+  }
+  const lead = await invite(organizer, {
+    email: 'lead@example.test', role: 'queueLead', firstName: 'Lead', fieldId: 'field'
+  });
+  const queuer = await invite(lead.headers, {
+    email: 'runner@example.test', role: 'queuer', firstName: ' Alex '
+  });
+  await request(scoped + '/invites', { json: {
+    email: 'blue@example.test', role: 'queuer', firstName: 'Blue', fieldId: 'blue'
+  }, headers: lead.headers, status: 403 });
+  await request(scoped + '/invites', { json: {
+    email: 'all@example.test', role: 'queuer', firstName: 'All', fieldId: null
+  }, headers: lead.headers, status: 403 });
+  const assignment = (await request(scoped + '/event', { headers: queuer.headers })).data.assignment;
+  assert.deepEqual(assignment, { firstName: 'Alex', fieldId: 'field' });
+  const volunteers = (await request(scoped + '/invites', { headers: lead.headers })).data;
+  assert.deepEqual(volunteers.users, [{
+    id: queuer.id, role: 'queuer', email: 'runner@example.test', firstName: 'Alex', fieldId: 'field'
+  }]);
+  await request(scoped + '/volunteers/' + queuer.id, {
+    method: 'PUT', json: { fieldId: 'blue' }, headers: lead.headers, status: 403
+  });
+  const renamed = await request(scoped + '/volunteers/' + queuer.id, {
+    method: 'PUT', json: { firstName: 'Al' }, headers: organizer
+  });
+  assert.deepEqual(renamed.data, { firstName: 'Al', fieldId: 'field' });
+
+  const { code } = (await request(scoped + '/setup-code', { json: {}, headers: organizer })).data;
+  const credential = randomBytes(32).toString('base64url');
+  const bridge = { authorization: 'Bearer ' + credential };
+  await request('/bridge/claim', { json: { code, credential, supportsMatchSlots: true } });
+  const live = { eventId, generation: 'venue-generation', revision: 1 };
+  const telemetry = [{ fieldId: 'field', matchId: 'match', status: 'running', deadlineAt: Date.now() + 90_000 }];
+  await request('/bridge/activate', { json: { ...live, plan: nextPlan, liveFields: telemetry }, headers: bridge });
+  assert.deepEqual((await request(scoped + '/event', { headers: queuer.headers })).data.liveFields, telemetry);
+  const stage = (matchId, next, headers = lead.headers, status = 200) =>
+    request(scoped + '/queue-stage', { method: 'PUT', json: { matchId, stage: next }, headers, status });
+  await stage('match', 'queuing', queuer.headers, 403);
+  await stage('other', 'queuing', lead.headers, 403);
+  await stage('other', 'queuing', organizer);
+  await stage('match', 'queuing');
+  const collision = await stage('next', 'queuing', lead.headers, 409);
+  assert.match(collision.data.error, /already has a match/i);
+  await stage('next', 'on-deck');
+  const active = await stage('next', 'on-field', lead.headers, 409);
+  assert.match(active.data.error, /running another match/i);
+  await stage('match', 'on-field');
+
+  const side = { matchId: 'next', teamNumber: '101' };
+  await request(scoped + '/queue-task', { method: 'PUT', json: { ...side, matchId: 'other', status: 'on-the-way' },
+    headers: queuer.headers, status: 403 });
+  const task = await request(scoped + '/queue-task', {
+    method: 'PUT', json: { ...side, status: 'on-the-way' }, headers: queuer.headers
+  });
+  assert.deepEqual(task.data.queueTasks, [{ ...side, status: 'on-the-way' }]);
+  assert.equal(task.data.assignment.firstName, 'Al');
+  await request('/bridge/queue', { json: {
+    ...side, ...live, kind: 'presence', present: true, expectedMatch: { ...first, teamA: '102' }
+  }, headers: bridge, status: 409 });
+  const bridgeArrival = await request('/bridge/queue', { json: {
+    ...side, ...live, kind: 'presence', present: true, expectedMatch: first
+  }, headers: bridge });
+  assert.deepEqual(bridgeArrival.data.queueTasks, []);
+  assert.deepEqual(bridgeArrival.data.queue.map(({ matchId, teamNumber }) => ({ matchId, teamNumber })), [side]);
+  assert.equal(bridgeArrival.data.revision, live.revision);
+  assert.deepEqual(bridgeArrival.data.queueStages.map(({ matchId, stage }) => [matchId, stage]),
+    [['match', 'on-field'], ['next', 'on-deck'], ['other', 'queuing']]);
+  await request(scoped + '/queue-task', { method: 'PUT', json: { ...side, status: 'not-found' },
+    headers: queuer.headers, status: 409 });
+  await request('/bridge/queue', { json: {
+    ...live, generation: 'other-generation', kind: 'stage', matchId: 'match', stage: 'complete'
+  }, headers: bridge, status: 409 });
+  await request(scoped + '/queue-stage', {
+    method: 'PUT', json: { matchId: 'match', ifStage: 'on-deck', stage: 'complete' }, headers: lead.headers, status: 409
+  });
+  const updatedPlan = { ...nextPlan, matches: nextPlan.matches.map(match => match.id === 'next' ? { ...match, teamA: '103' } : match) };
+  const persisted = await request('/bridge/sync', { json: {
+    ...live, revision: 2, plan: updatedPlan, liveFields: [{ fieldId: 'field', matchId: null, status: 'empty', deadlineAt: null }]
+  }, headers: bridge });
+  assert.deepEqual(persisted.data.queue, []);
+  assert.equal(persisted.data.queueStages.some(item => item.matchId === 'next'), false);
+  await stage('match', 'complete');
+  const tbd = await stage('tbd', 'on-field', lead.headers, 409);
+  assert.match(tbd.data.error, /TBD/);
 });
 
 test('upgrading a single-event database preserves its venue pairing, check-ins, sessions and invitations', async t => {
@@ -212,6 +321,10 @@ test('upgrading a single-event database preserves its venue pairing, check-ins, 
   const listed = (await request('/events', { headers: queuer })).data.events;
   assert.deepEqual(listed, [{ eventId, name: plan.event.name, date: plan.event.date, phase: 'live', role: 'queuer' }]);
   const migrated = (await request(scoped + '/event', { headers: queuer })).data;
+  assert.deepEqual(migrated.assignment, { firstName: '', fieldId: null });
+  assert.deepEqual(migrated.queueStages, []);
+  assert.deepEqual(migrated.queueTasks, []);
+  assert.deepEqual(migrated.liveFields, []);
   assert.deepEqual(migrated.plan, plan);
   assert.deepEqual(migrated.queue, [{ matchId: 'match', teamNumber: '101', present: true, updatedAt: now }]);
   assert.equal((await request('/bridge/claim', { json: { code, credential } })).data.eventId, eventId);

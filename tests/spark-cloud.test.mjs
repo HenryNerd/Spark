@@ -4,7 +4,7 @@ import { createServer } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 import { EventDatabase } from '../database.mjs';
 import { createSparkCloud } from '../spark-cloud.mjs';
-import { newEvent } from '../src/event-state.mjs';
+import { currentMatch, loadMatch, newEvent, readyMatch, startMatch } from '../src/event-state.mjs';
 import { saveTeam } from '../src/roster-state.mjs';
 
 const plan = {
@@ -46,6 +46,8 @@ test('downloads once, recovers a lost activation, and publishes committed roster
   let activationAttempts = 0;
   let cloudRevision;
   const { promise: activatedOutOfBand, resolve: cloudDidActivate } = Promise.withResolvers();
+  const { promise: holdPoll, resolve: releasePoll } = Promise.withResolvers();
+  t.after(releasePoll);
   const outbound = [];
   const cloudUrl = await serve(t, async (request, response) => {
     const chunks = [];
@@ -63,7 +65,12 @@ test('downloads once, recovers a lost activation, and publishes committed roster
       assert.equal(request.headers.authorization, 'Bearer ' + claimCredential);
       assert.equal(body.eventId, 'cloud-event');
       assert.equal(body.generation, seed.generation);
-      cloudRevision = body.revision;
+      if (request.url === '/api/bridge/queue' && body.stage === 'on-field') {
+        response.writeHead(409, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ error: 'Another match is already on the field.' }));
+        return;
+      }
+      if (request.url !== '/api/bridge/queue') cloudRevision = body.revision;
       if (request.url === '/api/bridge/activate' && ++activationAttempts === 1) {
         // The cloud committed activation but the response never reached the venue.
         response.destroy();
@@ -71,13 +78,21 @@ test('downloads once, recovers a lost activation, and publishes committed roster
         return;
       }
       result = {
-        eventId: 'cloud-event', revision: body.revision,
+        eventId: 'cloud-event', revision: cloudRevision,
         queue: [
           { matchId: 'match-one', teamNumber: '34', present: true, updatedAt: 12345, extra: 'ignored' },
           { matchId: 'match-one', teamNumber: '12', present: true, updatedAt: 12345 },
           { matchId: 'missing', teamNumber: '34', present: true, updatedAt: 12345 },
         ],
       };
+      if (request.url === '/api/bridge/sync') {
+        await holdPoll;
+        result.queueStages = [{ matchId: 'match-one', stage: 'queuing' }];
+        result.queueTasks = [{ matchId: 'match-one', teamNumber: '12', status: 'on-the-way' }];
+      } else if (request.url === '/api/bridge/queue') {
+        result.queueStages = [{ matchId: 'match-one', stage: body.stage }, { matchId: 'missing', stage: 'on-field' }];
+        result.queueTasks = [{ matchId: 'match-one', teamNumber: '34', status: 'not-found' }];
+      }
     }
     response.setHeader('content-type', 'application/json');
     response.end(JSON.stringify(result));
@@ -95,8 +110,12 @@ test('downloads once, recovers a lost activation, and publishes committed roster
     headers: { 'content-type': 'application/json', 'if-match': '"' + revision + '"', 'x-spark-generation': seed.generation },
     body: JSON.stringify({ setupCode: 'venue-test-code', cloudUrl }),
   });
+  const setQueue = (payload, role) => call('/queue', {
+    role, method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
+  });
 
   assert.equal((await call('/status', { role: 'Announcer' })).status, 403);
+  assert.equal((await setQueue({ kind: 'stage', matchId: 'match-one', stage: 'on-deck' }, 'Announcer')).status, 403);
   assert.equal((await setup(seed.revision, 'Announcer')).status, 403);
   assert.equal((await setup(seed.revision - 1)).status, 409);
   assert.equal(outbound.length, 0);
@@ -130,8 +149,10 @@ test('downloads once, recovers a lost activation, and publishes committed roster
   assert.equal(cloudRevision, renumbered.revision);
   assert.deepEqual(outbound.at(-1).body.plan.teams.map(team => team.number), ['99', '34']);
   assert.equal(outbound.at(-1).body.plan.matches[0].teamA, '99');
+  assert.deepEqual(outbound.at(-1).body.liveFields, [{ fieldId: 'blue', matchId: null, status: 'empty', deadlineAt: null }]);
   assert.ok(!JSON.stringify(outbound.at(-1)).includes('Private cue choice'));
   assert.deepEqual(online.checkIns, [{ matchId: 'match-one', teamNumber: '34', present: true, updatedAt: 12345 }]);
+  assert.equal(online.queueSupported, false, 'Older Spark Cloud responses still serve check-ins');
   assert.equal(database.read().revision, renumbered.revision);
   assert.equal(database.read().state.matches[0].status, 'scheduled');
   assert.equal(broadcasts.length, 1);
@@ -140,9 +161,39 @@ test('downloads once, recovers a lost activation, and publishes committed roster
     state: { ...renumbered.state, event: { ...renumbered.state.event, name: 'Updated Invitational' } },
     baseRevision: renumbered.revision, clientId: 'scorekeeper',
   });
+  const changeMatch = (current, state) => database.write({ state, baseRevision: current.revision, clientId: 'scorekeeper' });
+  const loaded = changeMatch(renamed, loadMatch(renamed.state, 'match-one', 'blue'));
+  const upNext = changeMatch(loaded, currentMatch(loaded.state, 'blue'));
+  const ready = changeMatch(upNext, readyMatch(upNext.state, 'blue'));
+  const running = changeMatch(ready, startMatch(ready.state, 'blue', 20_000));
   const update = await waitFor(() => outbound.find(entry => entry.path === '/api/bridge/sync'));
-  assert.equal(update.body.revision, renamed.revision);
+  assert.equal(update.body.revision, running.revision);
   assert.equal(update.body.plan.event.name, 'Updated Invitational');
+  assert.deepEqual(update.body.liveFields, [{ fieldId: 'blue', matchId: 'match-one', status: 'running', deadlineAt: 170_000 }]);
+  assert.equal(update.body.plan.matches[0].status, undefined);
+
+  const queued = setQueue({ kind: 'stage', matchId: 'match-one', stage: 'on-deck', ifStage: 'queuing' });
+  // Give the local request a turn while the earlier poll still has no response.
+  await delay(35);
+  assert.equal(outbound.some(entry => entry.path === '/api/bridge/queue'), false);
+  releasePoll();
+  const saved = await queued;
+  assert.equal(saved.status, 200);
+  const localQueue = await saved.json();
+  assert.equal(localQueue.queueSupported, true);
+  assert.deepEqual(localQueue.queueStages, [{ matchId: 'match-one', stage: 'on-deck' }]);
+  assert.deepEqual(localQueue.queueTasks, [{ matchId: 'match-one', teamNumber: '34', status: 'not-found' }]);
+  assert.deepEqual(outbound.at(-1).body, {
+    eventId: 'cloud-event', generation: seed.generation, kind: 'stage', matchId: 'match-one', stage: 'on-deck', ifStage: 'queuing',
+    expectedMatch: { type: 'Robot Round', fieldId: 'blue', teamA: '99', teamB: '34' },
+  });
+  assert.equal(database.read().revision, running.revision, 'Queue writes never edit the venue event');
+  assert.equal(database.read().state.matches[0].status, 'running');
+  assert.equal(broadcasts.length, 1);
+  const rejected = await setQueue({ kind: 'stage', matchId: 'match-one', stage: 'on-field' });
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json()).error, 'Another match is already on the field.');
+  assert.deepEqual((await (await call('/status')).json()).queueStages, localQueue.queueStages);
 
   const disconnect = () => call('/disconnect', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
@@ -152,6 +203,8 @@ test('downloads once, recovers a lost activation, and publishes committed roster
   const stale = await (await call('/status')).json();
   assert.equal(stale.status, 'needs-attention');
   assert.deepEqual(stale.checkIns, []);
+  assert.deepEqual(stale.queueStages, []);
+  assert.deepEqual(stale.queueTasks, []);
   assert.equal(stale.configured, false);
   assert.equal(stale.canDisconnect, true);
   assert.equal((await disconnect()).status, 200);

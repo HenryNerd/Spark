@@ -9,7 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { createCloudServer } from '../cloud/server.mjs';
 import { saveTeam } from '../src/roster-state.mjs';
-import { loadMatch, matchReadyBlockers } from '../src/event-state.mjs';
+import { currentMatch, loadMatch, matchReadyBlockers, readyMatch, startMatch } from '../src/event-state.mjs';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const organizerEmail = 'organizer@example.test';
@@ -122,8 +122,8 @@ test('organizer hands a draft to Spark and delegates queue access while Spark ow
     await json(cloudUrl, '/api/event', { method: 'PUT', cookie: organizer,
       payload: { draftRevision: draft.draftRevision + 1, plan }, status: 409 });
 
-    async function enroll(cookie, email, role) {
-      const invite = await json(cloudUrl, '/api/invites', { method: 'POST', cookie, payload: { email, role }, status: 201 });
+    async function enroll(cookie, email, role, assignment = {}) {
+      const invite = await json(cloudUrl, '/api/invites', { method: 'POST', cookie, payload: { email, role, ...assignment }, status: 201 });
       return (await json(cloudUrl, '/api/invites/accept', { method: 'POST',
         payload: { token: invite.data.token, password: testPassword } })).cookie;
     }
@@ -132,9 +132,24 @@ test('organizer hands a draft to Spark and delegates queue access while Spark ow
     const lead = await enroll(cloudKeeper, 'lead@example.test', 'queueLead');
     await json(cloudUrl, '/api/invites', { method: 'POST', cookie: lead, status: 403,
       payload: { email: 'other@example.test', role: 'queueLead' } });
-    const queuer = await enroll(lead, 'queuer@example.test', 'queuer');
+    const queuer = await enroll(lead, 'queuer@example.test', 'queuer', { firstName: 'Casey', fieldId: 'blue' });
     const view = () => json(cloudUrl, '/api/event', { cookie: queuer }).then(result => result.data);
-    assert.equal((await view()).plan.teams[0].number, '123');
+    const beforeQueue = await view();
+    assert.equal(beforeQueue.plan.teams[0].number, '123');
+    assert.deepEqual(beforeQueue.assignment, { firstName: 'Casey', fieldId: 'blue' });
+    assert.equal((await online()).queueSupported, true);
+    const deskQueue = payload => json(venue.url, '/api/cloud/queue', {
+      method: 'POST', cookie: keeper, payload,
+    }).then(result => result.data);
+    const queued = await deskQueue({ kind: 'stage', matchId: 'm1', stage: 'queuing', ifStage: 'soon' });
+    assert.ok(queued.queueStages.some(item => item.matchId === 'm1' && item.stage === 'queuing'));
+    assert.ok((await view()).queueStages.some(item => item.matchId === 'm1' && item.stage === 'queuing'));
+    await json(cloudUrl, eventPath + '/queue-task', { method: 'PUT', cookie: queuer,
+      payload: { matchId: 'm1', teamNumber: '123', status: 'on-the-way' } });
+    await until(online, result => result.queueTasks.some(item => item.teamNumber === '123' && item.status === 'on-the-way'),
+      'field-scoped volunteer task status');
+    await json(venue.url, '/api/cloud/queue', { method: 'POST', cookie: keeper, status: 409,
+      payload: { kind: 'stage', matchId: 'm1', stage: 'on-field', ifStage: 'queuing' } });
     await json(cloudUrl, '/api/queue', { method: 'PUT', cookie: queuer, status: 409,
       payload: { matchId: 'm1', teamNumber: 'TBD', present: true } });
     await json(cloudUrl, '/api/queue', { method: 'PUT', cookie: queuer,
@@ -156,6 +171,24 @@ test('organizer hands a draft to Spark and delegates queue access while Spark ow
     assert.equal(synced.plan.matches[0].teamB, '456');
     assert.equal(synced.plan.matches[0].wildcardB, true);
     assert.equal(synced.queue.length, 0);
+    assert.equal(synced.queueStages.length, 0, 'A changed lineup clears the old queue stage');
+
+    let live = updated;
+    for (const transition of [
+      state => loadMatch(state, 'm1', 'blue'),
+      state => currentMatch(state, 'blue'),
+      state => readyMatch(state, 'blue'),
+      state => startMatch(state, 'blue')
+    ]) {
+      const state = transition(live.state);
+      assert.notEqual(state, live.state, 'The local match transition is available');
+      ({ data: live } = await json(venue.url, '/api/events', { method: 'POST', cookie: keeper,
+        payload: { state, generation: live.generation, baseRevision: live.revision, clientId: 'handoff-test', operationId: randomUUID() } }));
+    }
+    const fieldView = await until(view, result => result.liveFields.some(item =>
+      item.fieldId === 'blue' && item.matchId === 'm1' && ['running', 'countdown'].includes(item.status)),
+    'read-only live field telemetry');
+    assert.ok(Number.isFinite(fieldView.liveFields.find(item => item.fieldId === 'blue').deadlineAt));
 
     await venue.stop();
     venue = null;

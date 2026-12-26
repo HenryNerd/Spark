@@ -26,8 +26,14 @@ const canInvite = (role, target) => role === 'organizer' ||
   role === 'scorekeeper' && ['queueLead', 'queuer', 'volunteer'].includes(target) ||
   role === 'queueLead' && target === 'queuer';
 const canManage = (user, row) => row.role !== 'organizer' && row.id !== user.id &&
-  (user.role === 'organizer' || row.invited_by === user.id && canInvite(user.role, row.role));
-const queueRoles = ['queueLead', 'queuer'];
+  (user.role === 'organizer' || row.invited_by === user.id && canInvite(user.role, row.role) &&
+    (user.fieldId == null || row.fieldId === user.fieldId));
+const queueRoles = ['scorekeeper', 'queueLead', 'queuer'];
+const queueStageRoles = ['scorekeeper', 'queueLead'];
+const queueStages = ['soon', 'queuing', 'on-deck', 'on-field', 'complete'];
+const queueTaskStatuses = ['waiting', 'on-the-way', 'not-found'];
+const fieldStatuses = ['empty', 'loaded', 'current', 'next', 'ready', 'countdown', 'running', 'stopped', 'done', 'error'];
+const lineupKeys = ['teamA', 'teamB', 'fieldId', 'type'];
 const digest = value => createHash('sha256').update(value).digest('hex');
 const token = () => randomBytes(32).toString('base64url');
 const cookieValue = req => req.headers.cookie?.split(';').map(part => part.trim())
@@ -166,6 +172,33 @@ function createTables(db) {
       DROP TABLE cloud_invites_single;
       DROP TABLE cloud_event_single;
     `);
+    // Add columns after copying the original singleton tables. Existing multi-event
+    // databases retain their memberships, credentials, invites, and check-ins.
+    const addColumn = (table, column, definition) => {
+      if (!db.prepare(`SELECT 1 FROM pragma_table_info('${table}') WHERE name=?`).get(column)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+      }
+    };
+    addColumn('cloud_event', 'live_fields_json', "TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(live_fields_json))");
+    for (const table of ['cloud_memberships', 'cloud_invites']) {
+      addColumn(table, 'first_name', "TEXT NOT NULL DEFAULT ''");
+      addColumn(table, 'field_id', 'TEXT');
+    }
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS cloud_queue_stages (
+        event_id TEXT NOT NULL REFERENCES cloud_event(id),
+        match_id TEXT NOT NULL,
+        stage TEXT NOT NULL CHECK (stage IN ('queuing','on-deck','on-field','complete')),
+        PRIMARY KEY (event_id, match_id)
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS cloud_queue_tasks (
+        event_id TEXT NOT NULL REFERENCES cloud_event(id),
+        match_id TEXT NOT NULL,
+        team_number TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('on-the-way','not-found')),
+        PRIMARY KEY (event_id, match_id, team_number)
+      ) STRICT;
+    `);
     db.prepare(`INSERT INTO cloud_event (id,draft_json) SELECT ?,?
       WHERE NOT EXISTS (SELECT 1 FROM cloud_event)`)
       .run(randomUUID(), JSON.stringify(cloudPlanFor(freshEvent())));
@@ -201,7 +234,14 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
   const selectQueue = db.prepare(`SELECT match_id AS matchId, team_number AS teamNumber, 1 AS present,
     updated_at AS updatedAt FROM cloud_queue WHERE event_id = ? ORDER BY match_id,team_number`);
   const deleteQueue = db.prepare('DELETE FROM cloud_queue WHERE event_id = ? AND match_id = ? AND team_number = ?');
-  const memberRole = db.prepare('SELECT role FROM cloud_memberships WHERE event_id = ? AND user_id = ?');
+  const selectStages = db.prepare('SELECT match_id AS matchId, stage FROM cloud_queue_stages WHERE event_id=? ORDER BY match_id');
+  const selectTasks = db.prepare(`SELECT match_id AS matchId, team_number AS teamNumber, status FROM cloud_queue_tasks
+    WHERE event_id=? ORDER BY match_id,team_number`);
+  const selectStage = db.prepare('SELECT stage FROM cloud_queue_stages WHERE event_id=? AND match_id=?');
+  const deleteStage = db.prepare('DELETE FROM cloud_queue_stages WHERE event_id=? AND match_id=?');
+  const deleteTask = db.prepare('DELETE FROM cloud_queue_tasks WHERE event_id=? AND match_id=? AND team_number=?');
+  const memberRole = db.prepare(`SELECT role,first_name AS firstName,field_id AS fieldId FROM cloud_memberships
+    WHERE event_id=? AND user_id=?`);
   const sessionUser = db.prepare(`SELECT u.* FROM cloud_users u JOIN cloud_sessions s ON s.user_id = u.id
     WHERE s.token_hash = ? AND s.expires_at > ? AND u.disabled_at IS NULL`);
   const eventSummaryColumns = `e.id AS eventId,
@@ -233,10 +273,11 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
       eventId = accessible[0].eventId;
     }
     const current = eventById.get(eventId);
-    const role = current && roleForEvent(account, eventId);
+    const membership = current && account.role !== 'organizer' ? memberRole.get(eventId, account.id) : null;
+    const role = current && (account.role === 'organizer' ? 'organizer' : membership?.role);
     if (!role) refuse(404, 'This event is unavailable.');
     if (allowed && role !== 'organizer' && !allowed.includes(role)) refuse(403, 'Your volunteer role does not have access.');
-    return { current, user: { ...account, role }, eventId };
+    return { current, user: { ...account, ...membership, role }, eventId };
   }
   const sessionCookie = (value, maxAge) =>
     `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secureCookie}`;
@@ -252,28 +293,127 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     res.end(JSON.stringify(data));
   }
   const activePlan = current => JSON.parse(current.plan_json || current.draft_json);
-  const queue = eventId => selectQueue.all(eventId).map(item => ({ ...item, present: true }));
+  const queueView = eventId => ({
+    queue: selectQueue.all(eventId).map(item => ({ ...item, present: true })),
+    queueStages: selectStages.all(eventId),
+    queueTasks: selectTasks.all(eventId)
+  });
+  const liveFields = current => JSON.parse(current.live_fields_json);
   const phase = current => current.generation ? 'live' : current.credential_hash ? 'paired' : 'draft';
-  const view = (current, role) => ({
-    eventId: current.id, phase: phase(current), role,
-    draftRevision: current.draft_revision, plan: activePlan(current), queue: queue(current.id),
+  const view = (current, user) => ({
+    eventId: current.id, phase: phase(current), role: user.role,
+    assignment: { firstName: user.firstName ?? '', fieldId: user.fieldId ?? null },
+    draftRevision: current.draft_revision, revision: current.revision, plan: activePlan(current),
+    ...queueView(current.id), liveFields: liveFields(current),
     lastSyncedAt: current.last_synced_at
   });
-  const queueMatchHasTeam = (match, teamNumber) => teamNumber !== tbdTeam && match && ['Robot Round', 'Practice'].includes(match.type) &&
+  const queueableMatch = match => match && ['Robot Round', 'Practice'].includes(match.type);
+  const queueMatchHasTeam = (match, teamNumber) => teamNumber !== tbdTeam && queueableMatch(match) &&
     (match.teamA === teamNumber || match.teamB === teamNumber);
-  const knownQueueMatch = (plan, matchId, teamNumber) => plan.teams.some(team => team.number === teamNumber) &&
-    queueMatchHasTeam(plan.matches.find(match => match.id === matchId), teamNumber);
   function clearChangedQueue(eventId, previous, next) {
     const oldMatches = new Map(previous.matches.map(match => [match.id, match]));
     const newMatches = new Map(next.matches.map(match => [match.id, match]));
     const newTeams = new Set(next.teams.map(team => team.number));
-    for (const item of selectQueue.all(eventId)) {
-      const before = oldMatches.get(item.matchId);
-      const after = newMatches.get(item.matchId);
-      if (!newTeams.has(item.teamNumber) || !queueMatchHasTeam(after, item.teamNumber) || !before ||
-          ['teamA', 'teamB', 'fieldId', 'type'].some(key => before[key] !== after[key])) {
-        deleteQueue.run(eventId, item.matchId, item.teamNumber);
+    const changed = matchId => {
+      const before = oldMatches.get(matchId);
+      const after = newMatches.get(matchId);
+      return !before || !queueableMatch(after) || lineupKeys.some(key => before[key] !== after[key]);
+    };
+    for (const [select, remove] of [[selectQueue, deleteQueue], [selectTasks, deleteTask]]) {
+      for (const item of select.all(eventId)) {
+        if (changed(item.matchId) || !newTeams.has(item.teamNumber) ||
+            !queueMatchHasTeam(newMatches.get(item.matchId), item.teamNumber)) {
+          remove.run(eventId, item.matchId, item.teamNumber);
+        }
       }
+    }
+    for (const item of selectStages.all(eventId)) {
+      if (changed(item.matchId)) deleteStage.run(eventId, item.matchId);
+    }
+  }
+  function normalizeLiveFields(input, plan) {
+    if (input === undefined) return [];
+    if (!Array.isArray(input) || input.length > 100) refuse(400, 'Send valid live field status.');
+    const knownFields = new Set(plan.fields.map(field => field.id));
+    const knownMatches = new Set(plan.matches.map(match => match.id));
+    const seen = new Set();
+    return input.map(item => {
+      if (!item || !knownFields.has(item.fieldId) || seen.has(item.fieldId) || !fieldStatuses.includes(item.status) ||
+          item.matchId !== null && (typeof item.matchId !== 'string' || item.matchId.length > 128) ||
+          item.deadlineAt !== null && (!Number.isSafeInteger(item.deadlineAt) || item.deadlineAt <= 0)) {
+        refuse(400, 'Send valid live field status.');
+      }
+      seen.add(item.fieldId);
+      return { fieldId: item.fieldId, matchId: knownMatches.has(item.matchId) ? item.matchId : null,
+        status: item.status, deadlineAt: item.deadlineAt };
+    });
+  }
+  function queueChange(current, user, input) {
+    if (!current.generation) refuse(409, 'Connect local Spark before using live queuing.');
+    const { kind, matchId, revision, expectedMatch } = input;
+    if (typeof matchId !== 'string') refuse(400, 'Choose a match for this queue update.');
+    if (revision !== undefined && revision !== current.revision) refuse(409, 'The event schedule changed. Refresh and try again.');
+    const plan = activePlan(current);
+    const match = plan.matches.find(item => item.id === matchId);
+    if (!queueableMatch(match)) refuse(409, 'This match is no longer available for queuing.');
+    if (expectedMatch !== undefined && (!expectedMatch || typeof expectedMatch !== 'object' ||
+        lineupKeys.some(key => (expectedMatch[key] ?? null) !== (match[key] ?? null)))) {
+      refuse(409, 'The match lineup changed. Wait for Spark to sync and try again.');
+    }
+    if (user?.fieldId != null && user.fieldId !== match.fieldId) refuse(403, 'This match is outside your assigned field.');
+    const eventId = current.id;
+    const stage = selectStage.get(eventId, matchId)?.stage ?? 'soon';
+    if (kind === 'stage') {
+      const { stage: next, ifStage } = input;
+      if (!queueStages.includes(next) || ifStage !== undefined && !queueStages.includes(ifStage)) {
+        refuse(400, 'Choose a valid queue stage.');
+      }
+      if (ifStage !== undefined && ifStage !== stage) refuse(409, 'This match moved in the queue. Refresh and try again.');
+      if (stage === next) return;
+      if (next === 'soon') deleteStage.run(eventId, matchId);
+      else {
+        const field = plan.fields.find(item => item.id === match.fieldId);
+        if (!field) refuse(409, 'Assign this match to a field in Spark first.');
+        if (next !== 'complete') {
+          const sameField = new Set(plan.matches.filter(item => item.fieldId === field.id).map(item => item.id));
+          if (selectStages.all(eventId).some(item => item.matchId !== matchId && item.stage === next && sameField.has(item.matchId))) {
+            refuse(409, `${field.name} already has a match in that queue stage.`);
+          }
+        }
+        if (next === 'on-field' && liveFields(current).some(item => item.fieldId === field.id &&
+            ['running', 'countdown'].includes(item.status) && item.matchId !== matchId)) {
+          refuse(409, `${field.name} is running another match. Wait before sending this match to the field.`);
+        }
+        if (next === 'on-field' && hasTbdTeam(match)) {
+          refuse(409, 'Assign a team to each TBD slot before sending this match to the field.');
+        }
+        db.prepare(`INSERT INTO cloud_queue_stages VALUES (?,?,?) ON CONFLICT(event_id,match_id)
+          DO UPDATE SET stage=excluded.stage`).run(eventId, matchId, next);
+      }
+      if (next === 'soon' || next === 'complete') {
+        db.prepare('DELETE FROM cloud_queue_tasks WHERE event_id=? AND match_id=?').run(eventId, matchId);
+      }
+      return;
+    }
+    const { teamNumber, present, status } = input;
+    if (kind !== 'presence' && kind !== 'task' || typeof teamNumber !== 'string' ||
+        (kind === 'presence' ? typeof present !== 'boolean' : !queueTaskStatuses.includes(status))) {
+      refuse(400, 'Choose a team in this match and its queue status.');
+    }
+    if (!plan.teams.some(team => team.number === teamNumber) || !queueMatchHasTeam(match, teamNumber)) {
+      refuse(409, 'This team is no longer assigned to the match.');
+    }
+    if (stage === 'complete') refuse(409, 'This match has completed queuing.');
+    if (kind === 'presence') {
+      if (present) db.prepare('INSERT OR IGNORE INTO cloud_queue VALUES (?,?,?,?)').run(eventId, matchId, teamNumber, Date.now());
+      else deleteQueue.run(eventId, matchId, teamNumber);
+      deleteTask.run(eventId, matchId, teamNumber);
+    } else if (status === 'waiting') deleteTask.run(eventId, matchId, teamNumber);
+    else {
+      if (db.prepare('SELECT 1 FROM cloud_queue WHERE event_id=? AND match_id=? AND team_number=?')
+        .get(eventId, matchId, teamNumber)) refuse(409, 'This team is already here.');
+      db.prepare(`INSERT INTO cloud_queue_tasks VALUES (?,?,?,?) ON CONFLICT(event_id,match_id,team_number)
+        DO UPDATE SET status=excluded.status`).run(eventId, matchId, teamNumber, status);
     }
   }
   function setupPlan(current) {
@@ -282,6 +422,20 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
       refuse(409, 'Set the event date, time zone, and at least one field before connecting Spark.');
     }
     return plan;
+  }
+  function volunteerAssignment(current, user, input, defaults = {}) {
+    const rawFirstName = Object.hasOwn(input, 'firstName') ? input.firstName : defaults.firstName ?? '';
+    const firstName = typeof rawFirstName === 'string' ? rawFirstName.trim() : rawFirstName;
+    const selectedField = Object.hasOwn(input, 'fieldId') ? input.fieldId : defaults.fieldId ?? user.fieldId ?? null;
+    const fieldId = selectedField === '' ? null : selectedField;
+    if (typeof firstName !== 'string' || firstName.length > 80 || /[\x00-\x1f\x7f]/.test(firstName)) {
+      refuse(400, 'Enter a first name of up to 80 characters.');
+    }
+    if (fieldId !== null && !activePlan(current).fields.some(field => field.id === fieldId)) {
+      refuse(400, 'Choose a field from this event.');
+    }
+    if (user.fieldId != null && fieldId !== user.fieldId) refuse(403, 'Choose your assigned field.');
+    return { firstName, fieldId };
   }
   const attempts = new Map();
   let activePasswordChecks = 0;
@@ -340,13 +494,15 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
       });
       return reply(res, result);
     }
-    if (!['/activate', '/sync'].includes(route)) refuse(404, 'Spark sync route not found.');
+    if (!['/activate', '/sync', '/queue'].includes(route)) refuse(404, 'Spark sync route not found.');
     const credential = bearerValue(req);
     const connectionHash = credential && digest(credential);
     const connection = connectionHash && eventByCredential.get(connectionHash);
     if (!connection) refuse(401, 'Spark is not connected to this event.');
-    const { eventId, generation, revision, plan } = await body(req, 2 * 1024 * 1024);
-    if (typeof generation !== 'string' || !generation || generation.length > 128 || !validRevision(revision)) {
+    const input = route === '/queue' ? await body(req) : await body(req, 2 * 1024 * 1024);
+    const { eventId, generation, revision, plan } = input;
+    if (typeof generation !== 'string' || !generation || generation.length > 128 ||
+        route !== '/queue' && !validRevision(revision)) {
       refuse(400, 'Send a valid event generation and confirmed revision.');
     }
     const result = transaction(db, () => {
@@ -355,16 +511,24 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
       if (eventId !== current.id || current.generation && current.generation !== generation) {
         refuse(409, 'This Spark database does not match the online event.');
       }
+      if (route === '/queue') {
+        queueChange(current, null, input);
+        return { eventId: current.id, revision: current.revision, ...queueView(current.id) };
+      }
       if (route === '/sync' && !current.generation) refuse(409, 'Finish Spark setup before syncing.');
       if (current.generation && revision < current.revision) refuse(409, 'This Spark revision is older than the online copy.');
       const now = Date.now();
       if (!current.generation || revision > current.revision) {
         const next = readPlan(plan, { live: true });
+        const fields = JSON.stringify(normalizeLiveFields(input.liveFields, next));
         clearChangedQueue(current.id, activePlan(current), next);
-        db.prepare('UPDATE cloud_event SET generation=?,revision=?,plan_json=?,last_synced_at=? WHERE id=?')
-          .run(generation, revision, JSON.stringify(next), now, current.id);
-      } else db.prepare('UPDATE cloud_event SET last_synced_at=? WHERE id=?').run(now, current.id);
-      return { eventId: current.id, revision, queue: queue(current.id) };
+        db.prepare('UPDATE cloud_event SET generation=?,revision=?,plan_json=?,last_synced_at=?,live_fields_json=? WHERE id=?')
+          .run(generation, revision, JSON.stringify(next), now, fields, current.id);
+      } else {
+        const fields = JSON.stringify(normalizeLiveFields(input.liveFields, activePlan(current)));
+        db.prepare('UPDATE cloud_event SET last_synced_at=?,live_fields_json=? WHERE id=?').run(now, fields, current.id);
+      }
+      return { eventId: current.id, revision, ...queueView(current.id) };
     });
     return reply(res, result);
   }
@@ -409,6 +573,13 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
         if (!invite || !canInvite(roleForEvent({ id: invite.invited_by, role: invite.account_role }, invite.event_id), invite.role)) {
           refuse(404, 'This invitation is unavailable. Ask for a new invitation.');
         }
+        const inviter = invite.account_role === 'organizer' ? null : memberRole.get(invite.event_id, invite.invited_by);
+        if (inviter?.fieldId != null && inviter.fieldId !== invite.field_id) {
+          refuse(404, 'This invitation is unavailable. Ask for a new invitation.');
+        }
+        if (invite.field_id != null && !activePlan(eventById.get(invite.event_id)).fields.some(field => field.id === invite.field_id)) {
+          refuse(409, 'This invitation’s field is no longer available. Ask for a new invitation.');
+        }
         return invite;
       }
       const invitation = pendingInvite();
@@ -436,8 +607,8 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
           VALUES (?,?,'volunteer',?,?) ON CONFLICT(email) DO UPDATE SET role='volunteer', salt=excluded.salt,
           password_hash=excluded.password_hash, invited_by=NULL, disabled_at=NULL`)
           .run(user.id, user.email, record.salt, record.hash);
-        db.prepare('INSERT INTO cloud_memberships VALUES (?,?,?,?)')
-          .run(invite.event_id, user.id, invite.role, invite.invited_by);
+        db.prepare('INSERT INTO cloud_memberships (event_id,user_id,role,invited_by,first_name,field_id) VALUES (?,?,?,?,?,?)')
+          .run(invite.event_id, user.id, invite.role, invite.invited_by, invite.first_name, invite.field_id);
         db.prepare('DELETE FROM cloud_invites WHERE id=?').run(invite.id);
         return { user, eventId: invite.event_id };
       });
@@ -449,7 +620,8 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
         b.date.localeCompare(a.date) || a.name.localeCompare(b.name) || a.eventId.localeCompare(b.eventId)) });
     }
     if (path === '/api/events' && method === 'POST') {
-      if (requireUser(req).role !== 'organizer') refuse(403, 'Only an organizer can create events.');
+      const user = requireUser(req);
+      if (user.role !== 'organizer') refuse(403, 'Only an organizer can create events.');
       const input = await body(req);
       if (requireUser(req).role !== 'organizer') refuse(403, 'Only an organizer can create events.');
       const name = typeof input.name === 'string' ? input.name.trim() : '';
@@ -458,7 +630,7 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
       plan.event.name = name;
       const id = randomUUID();
       db.prepare('INSERT INTO cloud_event (id,draft_json) VALUES (?,?)').run(id, JSON.stringify(plan));
-      return reply(res, view(eventById.get(id), 'organizer'), 201);
+      return reply(res, view(eventById.get(id), user), 201);
     }
     const scoped = path.match(/^\/api\/events\/([\da-f-]{36})(\/.*)$/);
     if (path.startsWith('/api/events/') && !scoped) refuse(404, 'Spark Cloud route not found.');
@@ -466,7 +638,7 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     const route = scoped ? scoped[2] : path.slice('/api'.length);
     if (route === '/event' && method === 'GET') {
       const { current, user } = requireEvent(req, requestedId);
-      return reply(res, view(current, user.role));
+      return reply(res, view(current, user));
     }
     if (route === '/event' && method === 'PUT') {
       const { eventId } = requireEvent(req, requestedId, ['organizer']);
@@ -477,7 +649,7 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
       if (input.draftRevision !== current.draft_revision) refuse(409, 'The draft changed. Reload it before saving.');
       db.prepare('UPDATE cloud_event SET draft_json=?,draft_revision=draft_revision+1 WHERE id=?')
         .run(JSON.stringify(plan), eventId);
-      return reply(res, view(eventById.get(eventId), user.role));
+      return reply(res, view(eventById.get(eventId), user));
     }
     if (route === '/import-csv' && method === 'POST') {
       const { eventId } = requireEvent(req, requestedId, ['organizer']);
@@ -496,7 +668,7 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
         const draft = JSON.stringify(readPlan(result.plan));
         if (Buffer.byteLength(draft) > 2_000_000 - 1024) refuse(413, 'The event is too large to sync after this import.');
         db.prepare('UPDATE cloud_event SET draft_json=?,draft_revision=draft_revision+1 WHERE id=?').run(draft, eventId);
-        return { ...view(eventById.get(eventId), user.role), imported: result.imported };
+        return { ...view(eventById.get(eventId), user), imported: result.imported };
       });
       return reply(res, saved);
     }
@@ -517,39 +689,36 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
       });
       return reply(res, result);
     }
-    if (route === '/queue' && method === 'PUT') {
-      const { eventId } = requireEvent(req, requestedId, queueRoles);
-      const { matchId, teamNumber, present } = await body(req);
-      const { current, user } = requireEvent(req, eventId, queueRoles);
-      if (typeof matchId !== 'string' || typeof teamNumber !== 'string' || typeof present !== 'boolean') {
-        refuse(400, 'Choose a team in this match and its queue status.');
-      }
+    if (['/queue', '/queue-stage', '/queue-task'].includes(route) && method === 'PUT') {
+      const kind = route === '/queue-stage' ? 'stage' : route === '/queue-task' ? 'task' : 'presence';
+      const allowed = kind === 'stage' ? queueStageRoles : queueRoles;
+      const { eventId } = requireEvent(req, requestedId, allowed);
+      const input = await body(req);
       const saved = transaction(db, () => {
-        if (!current.generation) refuse(409, 'Connect local Spark before confirming arrivals.');
-        if (!knownQueueMatch(activePlan(current), matchId, teamNumber)) refuse(409, 'This team is no longer assigned to the match.');
-        if (present) db.prepare('INSERT OR IGNORE INTO cloud_queue VALUES (?,?,?,?)').run(eventId, matchId, teamNumber, Date.now());
-        else deleteQueue.run(eventId, matchId, teamNumber);
-        return view(current, user.role);
+        const { current, user } = requireEvent(req, eventId, allowed);
+        queueChange(current, user, { ...input, kind });
+        return view(current, user);
       });
       return reply(res, saved);
     }
     if (route === '/invites' && ['GET', 'POST'].includes(method)) {
       const { eventId, user } = requireEvent(req, requestedId, inviters);
       if (method === 'GET') {
-        const users = db.prepare(`SELECT u.id,u.email,m.role,m.invited_by FROM cloud_memberships m
+        const users = db.prepare(`SELECT u.id,u.email,m.role,m.invited_by,m.first_name AS firstName,m.field_id AS fieldId FROM cloud_memberships m
           JOIN cloud_users u ON u.id = m.user_id WHERE m.event_id=? AND u.disabled_at IS NULL ORDER BY u.email`)
-          .all(eventId).filter(row => canManage(user, row)).map(actor);
-        const invites = db.prepare(`SELECT id,email,role,invited_by,expires_at AS expiresAt
+          .all(eventId).filter(row => canManage(user, row)).map(row => ({ ...actor(row), firstName: row.firstName, fieldId: row.fieldId }));
+        const invites = db.prepare(`SELECT id,email,role,invited_by,expires_at AS expiresAt,first_name AS firstName,field_id AS fieldId
           FROM cloud_invites WHERE event_id=? AND expires_at>? ORDER BY email`)
           .all(eventId, Date.now()).filter(row => canManage(user, row)).map(({ invited_by, ...row }) => row);
         return reply(res, { users, invites });
       }
       const input = await body(req);
-      const { user: inviter } = requireEvent(req, eventId, inviters);
+      const { current, user: inviter } = requireEvent(req, eventId, inviters);
       const email = normalizeEmail(input.email);
       const role = input.role;
       if (!email || !roles.includes(role)) refuse(400, 'Choose a volunteer email and role.');
       if (!canInvite(inviter.role, role)) refuse(403, 'Your volunteer role cannot grant this access.');
+      const { firstName, fieldId } = volunteerAssignment(current, inviter, input);
       const result = transaction(db, () => {
         db.prepare('DELETE FROM cloud_invites WHERE expires_at<=?').run(Date.now());
         const account = db.prepare('SELECT id,role FROM cloud_users WHERE email=? AND disabled_at IS NULL').get(email);
@@ -557,25 +726,41 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
           refuse(409, 'This account already has access to this event.');
         }
         const existing = db.prepare('SELECT * FROM cloud_invites WHERE event_id=? AND email=?').get(eventId, email);
-        if (existing && inviter.role !== 'organizer' && existing.invited_by !== inviter.id) {
+        if (existing && !canManage(inviter, { ...existing, fieldId: existing.field_id })) {
           refuse(409, 'This email already has an invitation for this event.');
         }
         const inviteToken = token();
         const expiresAt = Date.now() + inviteAge;
-        db.prepare(`INSERT INTO cloud_invites VALUES (?,?,?,?,?,?,?) ON CONFLICT(event_id,email)
-          DO UPDATE SET role=excluded.role,token_hash=excluded.token_hash,invited_by=excluded.invited_by,expires_at=excluded.expires_at`)
-          .run(randomUUID(), eventId, email, role, digest(inviteToken), inviter.id, expiresAt);
+        db.prepare(`INSERT INTO cloud_invites (id,event_id,email,role,token_hash,invited_by,expires_at,first_name,field_id)
+          VALUES (?,?,?,?,?,?,?,?,?) ON CONFLICT(event_id,email) DO UPDATE SET role=excluded.role,token_hash=excluded.token_hash,
+          invited_by=excluded.invited_by,expires_at=excluded.expires_at,first_name=excluded.first_name,field_id=excluded.field_id`)
+          .run(randomUUID(), eventId, email, role, digest(inviteToken), inviter.id, expiresAt, firstName, fieldId);
         return { token: inviteToken, expiresAt, eventId };
       });
       return reply(res, result, 201);
     }
     const revoke = route.match(/^\/(invites|volunteers)\/([\da-f-]{36})$/);
+    if (revoke?.[1] === 'volunteers' && method === 'PUT') {
+      const { eventId } = requireEvent(req, requestedId, inviters);
+      const input = await body(req);
+      const saved = transaction(db, () => {
+        const { current, user } = requireEvent(req, eventId, inviters);
+        const row = db.prepare(`SELECT user_id AS id,role,invited_by,first_name AS firstName,field_id AS fieldId
+          FROM cloud_memberships WHERE event_id=? AND user_id=?`).get(eventId, revoke[2]);
+        if (!row || !canManage(user, row)) refuse(404, 'This volunteer is unavailable.');
+        const { firstName, fieldId } = volunteerAssignment(current, user, input, row);
+        db.prepare('UPDATE cloud_memberships SET first_name=?,field_id=? WHERE event_id=? AND user_id=?')
+          .run(firstName, fieldId, eventId, row.id);
+        return { firstName, fieldId };
+      });
+      return reply(res, saved);
+    }
     if (revoke && method === 'DELETE') {
       const { eventId, user } = requireEvent(req, requestedId, inviters);
       const [, kind, id] = revoke;
       transaction(db, () => {
-        const row = (kind === 'invites' ? db.prepare('SELECT * FROM cloud_invites WHERE event_id=? AND id=?')
-          : db.prepare('SELECT user_id AS id,role,invited_by FROM cloud_memberships WHERE event_id=? AND user_id=?')).get(eventId, id);
+        const row = (kind === 'invites' ? db.prepare('SELECT id,role,invited_by,field_id AS fieldId FROM cloud_invites WHERE event_id=? AND id=?')
+          : db.prepare('SELECT user_id AS id,role,invited_by,field_id AS fieldId FROM cloud_memberships WHERE event_id=? AND user_id=?')).get(eventId, id);
         if (!row || !canManage(user, row)) refuse(404, 'This volunteer or invitation is unavailable.');
         if (kind === 'invites') db.prepare('DELETE FROM cloud_invites WHERE event_id=? AND id=?').run(eventId, id);
         else {
