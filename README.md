@@ -247,6 +247,12 @@ In local Spark, edit a match and select **Wildcard** beside either assigned team
 
 Organizers have full access to cloud features across all events, including queuing. Invite a scorekeeper to the selected event so they can give a lead queuer access. An account can join more than one event and can have a different role in each. Volunteers can switch between events they were invited to. Removing someone from one event leaves their other event access in place. Cloud sign-ins are separate from venue accounts. The cloud scorekeeper can manage volunteer access and the queue. Lead queuers can invite queue volunteers for the event. On the **Volunteers** page, set each volunteer's first name and assign them to a field or **All fields**. The field assignment limits which matches they can update.
 
+#### Device sign-in
+
+On a volunteer’s phone, open the event link, enter a first name and select a role, then choose **Request access**. Keep that browser open while an authorized volunteer approves the request in **Volunteers → Device sign-in requests**. Lead Queuers can approve requests for Queuer access. A lead assigned to a field can grant access only for that field.
+
+The lead can also open **Volunteers → Device sign-in** and choose **Generate QR pass**. The volunteer scans it and enters their first name. Each pass is short-lived and works once. The pass grants the role and field shown when it was created, so share it with the intended volunteer. Device access belongs to the browser used to sign in. Organizers and other authorized volunteers can revoke that access in the volunteer list.
+
 ### Live queuing
 
 Open **Queuing** on the local scorekeeper desk or in Spark Cloud. Filter by field and use **Show completed** to review matches already through the queue. Each field summary shows the current match, On Deck slot, and Queuing slot.

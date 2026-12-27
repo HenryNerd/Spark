@@ -5,7 +5,9 @@ const eventFromLocation = () => {
   return locationUrl.pathname.match(/^\/event\/([a-zA-Z0-9_-]+)\/?$/)?.[1] || locationUrl.searchParams.get('event');
 };
 let linkedEvent = eventFromLocation();
-let inviteToken = new URLSearchParams(currentUrl.hash.slice(1)).get('invite');
+const signInFragment = new URLSearchParams(currentUrl.hash.slice(1));
+let devicePassToken = signInFragment.get('device');
+let inviteToken = devicePassToken ? null : signInFragment.get('invite');
 if (inviteToken) history.replaceState(null, '', currentUrl.pathname + currentUrl.search);
 
 const tbdTeam = 'TBD';
@@ -35,6 +37,12 @@ const icons = {
   upload: ['M12 16V4m-5 5 5-5 5 5', 'M4 16v4h16v-4']
 };
 const noEvent = 'Ask the organizer for an invitation or choose an event you already have access to.';
+const requestableRoles = ['queuer', 'queueLead', 'scorekeeper', 'volunteer'];
+let showDeviceForm = Boolean(linkedEvent);
+let deviceRequest = null;
+let devicePoll = false;
+let loginBusy = false;
+let loginViewRevision = 0;
 let user = null;
 let events = [];
 let selectedEventId = null;
@@ -48,6 +56,10 @@ let message = '';
 let messageError = false;
 let setupCode = null;
 let issuedInvite = null;
+let issuedDevicePass = null;
+let pendingDeviceRequests = null;
+let pendingDeviceRequestsError = false;
+let readingDeviceRequests = false;
 let editingDialog = null;
 let mutating = false;
 let reading = false;
@@ -224,23 +236,222 @@ function clearSession() {
   access = null;
   setupCode = null;
   issuedInvite = null;
+  resetDeviceAccessView();
   queueFilter = '';
   queueFieldFilter = '';
   queueCompleted = false;
   cloudOffline = false;
+  requestedFirstName = '';
+  requestedRole = 'queuer';
   requestEpoch++;
   editingDialog?.close();
 }
 
+function renderLogin(title, hint, ...contents) {
+  app.removeAttribute('aria-busy');
+  app.replaceChildren(node('main', { className: 'login-page' },
+    node('section', { className: 'panel login-card', 'aria-labelledby': 'login-title' }, brand(),
+      node('div', {}, node('h1', { id: 'login-title' }, title), node('p', { className: 'hint' }, hint)),
+      notice(), ...contents)));
+}
+
+function changeLoginMode(useDevice) {
+  showDeviceForm = useDevice;
+  loginViewRevision++;
+  setMessage('');
+  showLogin();
+  if (useDevice && deviceRequest) void refreshDeviceRequest();
+  else if (useDevice) void resumeDeviceRequest();
+}
+
+async function resumeDeviceRequest() {
+  const revision = loginViewRevision;
+  try {
+    const { request } = await api('/device-requests');
+    if (revision !== loginViewRevision || user || loginBusy || !showDeviceForm) return;
+    if (request) {
+      deviceRequest = request;
+      showLogin();
+      if (request.status === 'approved') void refreshDeviceRequest();
+    }
+  } catch { /* The volunteer can still submit a new request. */ }
+}
+
+function deviceFirstNameField() {
+  return field('First name', 'firstName', '', { required: true, maxLength: 80, autoComplete: 'given-name', placeholder: 'Alex' });
+}
+
+function clearDevicePass() {
+  if (devicePassToken) history.replaceState(null, '', location.pathname + location.search);
+  devicePassToken = null;
+}
+
+async function useDeviceSession(result) {
+  deviceRequest = null;
+  requestedFirstName = '';
+  requestedRole = 'queuer';
+  clearDevicePass();
+  loginViewRevision++;
+  if (result.eventId) setEventLocation(result.eventId, 'replace', wantsQueuerView());
+  await openSession(result.user);
+}
+
+function showDevicePassLogin() {
+  if (user) return renderLogin('Use a device pass', 'Sign out of your current Spark Cloud account before using this pass.',
+    button('Sign out to use this pass', signOut, { variant: 'primary' }),
+    button('Back to event', () => {
+      if (mutating) return;
+      clearDevicePass();
+      void openSession(user);
+    }, { variant: 'quiet' }));
+  const form = node('form', { className: 'form-stack', onsubmit: async event => {
+    event.preventDefault();
+    if (loginBusy) return;
+    loginBusy = true;
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    setMessage('');
+    try {
+      await useDeviceSession(await api('/device-pass/redeem', { method: 'POST', data: {
+        token: devicePassToken, firstName: new FormData(form).get('firstName').trim()
+      } }));
+    } catch (error) {
+      setMessage(error.message, true);
+    } finally {
+      loginBusy = false;
+      submit.disabled = false;
+    }
+  } }, deviceFirstNameField(), button('Sign in on this device', null, { type: 'submit', variant: 'primary' }));
+  return renderLogin('Sign in with a device pass', 'Enter your first name to use the role and field your lead selected.',
+    form, button('Back to sign in', () => {
+      if (loginBusy) return;
+      clearDevicePass();
+      setMessage('');
+      if (user) void openSession(user);
+      else changeLoginMode(Boolean(linkedEvent));
+    }, { variant: 'quiet' }));
+}
+
+function showRequestStatus() {
+  const { firstName, role, code, status, expiresAt } = deviceRequest;
+  const declined = status === 'denied';
+  const approved = status === 'approved';
+  return renderLogin(declined ? 'Request declined' : approved ? 'Request approved' : 'Waiting for approval',
+    declined ? 'Talk to your volunteer lead before sending another request.'
+      : approved ? 'Spark Cloud is signing in this device.'
+        : 'Tell your volunteer lead you requested access. Keep this browser open.',
+    node('div', { className: 'device-status' },
+      node('strong', {}, firstName),
+      node('span', {}, roleLabels[role] || role),
+      !declined && code ? node('div', { className: 'device-status-code' }, node('small', {}, 'Request code'), node('b', { className: 'mono' }, code)) : null,
+      !declined && expiresAt ? node('small', {}, 'Expires ' + timeLabel(expiresAt)) : null),
+    node('div', { className: 'form-stack' },
+      !declined ? button(approved ? 'Finish sign-in' : 'Check approval', event => void refreshDeviceRequest(event.currentTarget), { variant: 'primary' }) : null,
+      button(declined ? 'Back to request access' : 'Cancel request', cancelDeviceRequest),
+      button('Sign in with email', () => { if (!loginBusy) changeLoginMode(false); }, { variant: 'quiet' })));
+}
+
+let requestedFirstName = '';
+let requestedRole = 'queuer';
+
+function showDeviceRequestLogin() {
+  const form = node('form', { className: 'form-stack', onsubmit: async event => {
+    event.preventDefault();
+    if (loginBusy) return;
+    const fields = new FormData(form);
+    requestedFirstName = fields.get('firstName').trim();
+    requestedRole = fields.get('role');
+    const submit = form.querySelector('button[type="submit"]');
+    submit.disabled = true;
+    loginBusy = true;
+    loginViewRevision++;
+    setMessage('');
+    try {
+      const result = await api('/device-requests', { method: 'POST', data: {
+        eventId: linkedEvent, firstName: requestedFirstName, role: requestedRole
+      } });
+      deviceRequest = result.request;
+      showLogin();
+    } catch (error) {
+      setMessage(error.message, true);
+    } finally {
+      loginBusy = false;
+      submit.disabled = false;
+    }
+  } }, deviceFirstNameField(),
+  selectField('Requested role', 'role', requestedRole, requestableRoles.map(role => [role, roleLabels[role]])),
+  button('Request access', null, { type: 'submit', variant: 'primary' }));
+  form.elements.firstName.value = requestedFirstName;
+  return renderLogin('Request access on this device', 'Enter your first name and choose a role. A volunteer lead can approve your request.',
+    form, button('Sign in with email', () => { if (!loginBusy) changeLoginMode(false); }, { variant: 'quiet' }));
+}
+
+async function cancelDeviceRequest(event) {
+  if (loginBusy) return;
+  const control = event.currentTarget;
+  control.disabled = true;
+  loginBusy = true;
+  loginViewRevision++;
+  try {
+    await api('/device-requests', { method: 'DELETE' });
+    deviceRequest = null;
+    setMessage('');
+    showLogin();
+  } catch (error) {
+    setMessage(error.message, true);
+  } finally {
+    loginBusy = false;
+    control.disabled = false;
+  }
+}
+
+async function refreshDeviceRequest(control) {
+  if (user || !deviceRequest || deviceRequest.status === 'denied' || !showDeviceForm || inviteToken || devicePassToken || loginBusy || devicePoll) return;
+  if (!control && document.visibilityState === 'hidden') return;
+  const revision = loginViewRevision;
+  devicePoll = true;
+  if (control) control.disabled = true;
+  try {
+    const { request } = await api('/device-requests');
+    if (revision !== loginViewRevision || user) return;
+    const changed = request?.status !== deviceRequest?.status;
+    deviceRequest = request;
+    if (deviceRequest?.status === 'approved') {
+      if (changed) showLogin();
+      loginBusy = true;
+      try {
+        await useDeviceSession(await api('/device-requests/claim', { method: 'POST', data: {} }));
+      } finally {
+        loginBusy = false;
+      }
+    } else if (changed) {
+      setMessage(deviceRequest ? '' : 'This device request expired. You can send another request.', !deviceRequest);
+      showLogin();
+    } else if (control) setMessage('Still waiting for approval.');
+  } catch (error) {
+    if (revision === loginViewRevision && (control || deviceRequest?.status === 'approved')) setMessage(error.message, true);
+  } finally {
+    devicePoll = false;
+    if (control) control.disabled = false;
+  }
+}
+
 function showLogin() {
+  if (devicePassToken) return showDevicePassLogin();
+  if (!inviteToken && showDeviceForm) {
+    if (deviceRequest) return showRequestStatus();
+    if (linkedEvent) return showDeviceRequestLogin();
+  }
   const accepting = Boolean(inviteToken);
   const passwordAttrs = { minLength: accepting ? 12 : null, autoComplete: 'current-password' };
   const form = node('form', { className: 'form-stack', onsubmit: async event => {
     event.preventDefault();
     const submit = form.querySelector('button[type="submit"]');
-    if (submit.disabled) return;
+    if (loginBusy) return;
     const data = new FormData(form);
     submit.disabled = true;
+    loginBusy = true;
+    loginViewRevision++;
     setMessage('');
     try {
       const result = accepting ? await api('/invites/accept', { method: 'POST', data: {
@@ -254,6 +465,7 @@ function showLogin() {
     } catch (error) {
       setMessage(error.message, true);
     } finally {
+      loginBusy = false;
       submit.disabled = false;
     }
   } },
@@ -261,17 +473,17 @@ function showLogin() {
   field('Password', 'password', '', { type: 'password', required: true, maxLength: 256, ...passwordAttrs }),
   accepting ? node('p', { className: 'hint' }, 'Use your existing Spark Cloud password, or choose one of at least 12 characters if this is your first event.') : null,
   button(accepting ? 'Accept invitation' : 'Sign in', null, { type: 'submit', variant: 'primary' }));
-  app.removeAttribute('aria-busy');
-  app.replaceChildren(node('main', { className: 'login-page' },
-    node('section', { className: 'panel login-card', 'aria-labelledby': 'login-title' }, brand(),
-      node('div', {}, node('h1', { id: 'login-title' }, accepting ? 'Volunteer invitation' : 'Volunteer sign in'),
-        node('p', { className: 'hint' }, accepting ? 'Accept access to this event with your individual Spark Cloud account.' : 'Sign in to view your event and volunteer assignments.')),
-      notice(), form, accepting ? button('Back to sign in', () => {
-        inviteToken = null;
-        setMessage('');
-        if (user) void openSession(user);
-        else showLogin();
-      }, { variant: 'quiet' }) : null)));
+  return renderLogin(accepting ? 'Volunteer invitation' : 'Volunteer sign in',
+    accepting ? 'Accept access to this event with your individual Spark Cloud account.' : 'Sign in with your Spark Cloud account.',
+    form, accepting ? button('Back to sign in', () => {
+      if (loginBusy) return;
+      inviteToken = null;
+      setMessage('');
+      if (user) void openSession(user);
+      else changeLoginMode(Boolean(linkedEvent));
+    }, { variant: 'quiet' }) : (linkedEvent || deviceRequest)
+      ? button('Request access on this device', () => { if (!loginBusy) changeLoginMode(true); }, { variant: 'quiet' })
+      : node('p', { className: 'hint' }, 'Have a device pass? Scan it with your camera. To request a role, open the event link from your lead.'));
 }
 
 async function signOut() {
@@ -293,7 +505,7 @@ async function signOut() {
 async function openSession(account) {
   user = account;
   setMessage('');
-  if (!user || inviteToken) {
+  if (!user || inviteToken || devicePassToken) {
     showLogin();
     return;
   }
@@ -317,7 +529,7 @@ function endSession() {
 }
 
 async function selectEvent(id, historyMode = 'push') {
-  if (!user || inviteToken) return;
+  if (!user || inviteToken || devicePassToken) return;
   if (mutating) {
     setEventLocation(selectedEventId, 'replace', page === 'queuer');
     return;
@@ -329,6 +541,7 @@ async function selectEvent(id, historyMode = 'push') {
   access = null;
   setupCode = null;
   issuedInvite = null;
+  resetDeviceAccessView();
   queueFilter = '';
   queueFieldFilter = '';
   queueCompleted = false;
@@ -409,6 +622,7 @@ function navigate(next) {
   setEventLocation(selectedEventId, 'replace', page === 'queuer');
   setupCode = next === 'setup' ? setupCode : null;
   issuedInvite = next === 'volunteers' ? issuedInvite : null;
+  if (next !== 'volunteers') issuedDevicePass = null;
   setMessage('');
   render();
   document.querySelector('h1')?.focus();
@@ -453,7 +667,7 @@ function showSidebar() {
       return node('button', { className: 'nav-item', type: 'button', onclick: () => navigate(destination),
         'aria-current': page === destination ? 'page' : null }, icon(iconName), label);
     })) : null,
-    node('div', { className: 'user-card' }, node('b', {}, user.email), node('small', {}, roleLabels[eventRole() || user.role]),
+    node('div', { className: 'user-card' }, node('b', {}, user.email || eventView?.assignment?.firstName || 'Volunteer device'), node('small', {}, roleLabels[eventRole() || user.role]),
       button('Sign out', signOut, { size: 'small' })));
 }
 
@@ -499,7 +713,7 @@ function render() {
 }
 
 async function refreshEvent() {
-  if (!user || !eventView || mutating || reading || document.visibilityState === 'hidden') return;
+  if (!user || inviteToken || devicePassToken || !eventView || mutating || reading || document.visibilityState === 'hidden') return;
   reading = true;
   const epoch = requestEpoch;
   try {
@@ -507,6 +721,7 @@ async function refreshEvent() {
     if (epoch !== requestEpoch) return;
     cloudOffline = false;
     const roleChanged = next.role !== eventView.role;
+    const fieldChanged = next.assignment?.fieldId !== eventView.assignment?.fieldId;
     const phaseChanged = next.phase !== eventView.phase;
     const changed = phaseChanged || next.draftRevision !== eventView.draftRevision ||
       ['plan', 'queue', 'queueStages', 'queueTasks', 'liveFields', 'assignment'].some(key =>
@@ -516,17 +731,19 @@ async function refreshEvent() {
       editingDialog.close();
       setMessage(phaseChanged ? 'Handoff has started. Make any further edits in local Spark.' : 'Your access to this event has changed.');
     }
-    if (roleChanged) {
+    if (roleChanged || fieldChanged) {
       access = null;
       issuedInvite = null;
+      resetDeviceAccessView();
       if (eventRole() !== 'organizer') setupCode = null;
       if ((page === 'setup' && eventRole() !== 'organizer') || (['queuing', 'queuer'].includes(page) && !canQueue()) ||
           (page === 'volunteers' && !canManageAccess())) page = 'schedule';
     }
-    if (phaseChanged || roleChanged || (changed && !editingDialog && page !== 'volunteers')) {
+    if (phaseChanged || roleChanged || fieldChanged || (changed && !editingDialog && page !== 'volunteers')) {
       const focused = document.activeElement;
       const searchSelection = focused?.matches('[data-queue-search]') ? [focused.selectionStart, focused.selectionEnd] : null;
       render();
+      if ((roleChanged || fieldChanged) && page === 'volunteers') void loadAccess();
       if (searchSelection) {
         const search = app.querySelector('[data-queue-search]');
         search?.focus({ preventScroll: true });
@@ -707,7 +924,7 @@ function setupPanel() {
         setupCode && edit ? readonlySecret('Setup code', setupCode.code,
           `Expires ${timeLabel(setupCode.expiresAt)}. Share this code only with the scorekeeper.`) : null),
       node('section', { className: 'panel panel-pad' }, panelHeading('Volunteer access'),
-        node('p', { className: 'hint' }, 'Send this link to invited volunteers. Each volunteer signs in with their own account.'),
+        node('p', { className: 'hint' }, 'Share this event link with volunteers so they can sign in or request a role on their device.'),
         readonlySecret('Volunteer link', eventShareLink()),
         button('Manage volunteers', () => navigate('volunteers'), { variant: 'quiet' }))));
 }
@@ -1334,6 +1551,150 @@ function editVolunteer(entry) {
   }, null, { eventDraft: false });
 }
 
+function resetDeviceAccessView() {
+  pendingDeviceRequests = null;
+  pendingDeviceRequestsError = false;
+  issuedDevicePass = null;
+}
+
+function deviceRequestsPanel() {
+  const requests = pendingDeviceRequests || [];
+  const empty = pendingDeviceRequestsError ? 'Could not load device requests. Try refreshing.'
+    : pendingDeviceRequests ? 'No device requests you can approve.' : 'Loading device requests…';
+  return node('section', { className: 'panel', id: 'device-requests' },
+    panelHeading('Device sign-in requests', 'Check the name and request code with the volunteer before approving.',
+      button('Refresh', () => void loadDeviceRequests(), { size: 'small' })),
+    table(['First name', 'Requested role', 'Code', 'Expires', 'Actions'], requests.map(entry => [
+      entry.firstName, roleLabels[entry.role], node('b', { className: 'mono' }, entry.code),
+      timeLabel(entry.expiresAt),
+      node('div', { className: 'actions' },
+        button('Approve', () => approveDevice(entry), { size: 'small', variant: 'primary', 'aria-label': 'Approve request from ' + entry.firstName }),
+        button('Decline', event => void denyDevice(event, entry), { size: 'small', variant: 'danger', 'aria-label': 'Decline request from ' + entry.firstName }))
+    ]), empty));
+}
+
+async function loadDeviceRequests(quiet = false) {
+  if (!canManageAccess() || page !== 'volunteers' || readingDeviceRequests || mutating || document.visibilityState === 'hidden') return;
+  const epoch = requestEpoch;
+  readingDeviceRequests = true;
+  try {
+    const result = await eventApi('/device-requests');
+    if (epoch !== requestEpoch || page !== 'volunteers') return;
+    const changed = pendingDeviceRequestsError || JSON.stringify(result.requests) !== JSON.stringify(pendingDeviceRequests);
+    pendingDeviceRequests = result.requests;
+    pendingDeviceRequestsError = false;
+    if (changed) document.querySelector('#device-requests')?.replaceWith(deviceRequestsPanel());
+    if (!quiet) setMessage('Device requests refreshed.');
+  } catch (error) {
+    if (epoch !== requestEpoch || page !== 'volunteers') return;
+    if (error.status === 401) endSession();
+    else {
+      pendingDeviceRequests = null;
+      pendingDeviceRequestsError = true;
+      document.querySelector('#device-requests')?.replaceWith(deviceRequestsPanel());
+      if (!quiet) setMessage(error.message, true);
+    }
+  } finally {
+    readingDeviceRequests = false;
+  }
+}
+
+function approveDevice(entry) {
+  const options = volunteerFieldOptions();
+  openEditor('Approve device access', [
+    node('p', { className: 'hint' }, entry.firstName + ' requested the role ' + roleLabels[entry.role] + '.'),
+    node('p', {}, 'Request code ', node('b', { className: 'mono' }, entry.code)),
+    selectField('Field', 'fieldId', options[0]?.[0], options)
+  ], async ({ fieldId }) => {
+    await write(() => eventApi('/device-requests/' + encodeURIComponent(entry.id), {
+      method: 'PUT', data: { action: 'approve', fieldId: fieldId || null }
+    }));
+    setMessage('Approved the device for ' + entry.firstName + '.');
+    await loadAccess();
+  }, null, { submitText: 'Approve', eventDraft: false });
+}
+
+async function denyDevice(event, entry) {
+  const control = event.currentTarget;
+  if (!await confirmAction('Decline request', 'Decline device access for ' + entry.firstName + ' with code ' + entry.code + '?')) return;
+  control.disabled = true;
+  try {
+    await write(() => eventApi('/device-requests/' + encodeURIComponent(entry.id), {
+      method: 'PUT', data: { action: 'deny' }
+    }));
+    setMessage('Device request declined.');
+    await loadDeviceRequests(true);
+  } catch (error) {
+    setMessage(error.message, true);
+  } finally {
+    control.disabled = false;
+  }
+}
+
+function devicePassDisplay() {
+  const pass = issuedDevicePass;
+  const expired = pass && pass.expiresAt <= Date.now();
+  return node('div', { id: 'issued-device-pass', 'data-expired': expired ? 'true' : null }, pass
+    ? expired ? node('p', { className: 'hint', role: 'status' }, 'This pass expired. Generate a new one to sign in another device.')
+      : node('div', { className: 'device-pass' },
+        node('div', { className: 'device-qr' }, pass.qr),
+        node('div', {},
+          node('strong', {}, roleLabels[pass.role] + ' · ' + (pass.fieldId ? queueFieldLabel(pass.fieldId) : 'All fields')),
+          node('p', { className: 'hint' }, pass.qr ? 'Have the volunteer scan this QR code, then enter their first name.'
+            : 'Have the volunteer open the one-use link, then enter their first name.'),
+          readonlySecret('Device pass link', pass.link, 'One use. Expires ' + timeLabel(pass.expiresAt) + '.')))
+    : null);
+}
+
+function expireDevicePass() {
+  if (!issuedDevicePass || issuedDevicePass.expiresAt > Date.now() || page !== 'volunteers') return;
+  const panel = document.querySelector('#issued-device-pass');
+  if (panel && panel.dataset.expired !== 'true') panel.replaceWith(devicePassDisplay());
+}
+
+async function issueDevicePass(event) {
+  event.preventDefault();
+  if (mutating) return;
+  const form = event.currentTarget;
+  const submit = form.querySelector('button[type="submit"]');
+  const details = Object.fromEntries(new FormData(form));
+  details.fieldId ||= null;
+  submit.disabled = true;
+  try {
+    await write(async () => {
+      const result = await eventApi('/device-pass', { method: 'POST', data: details });
+      const link = new URL(eventShareLink());
+      if (details.role === 'queuer') link.searchParams.set('view', 'queuer');
+      link.hash = new URLSearchParams({ device: result.token }).toString();
+      let qr;
+      try { qr = (await import('./device-qr.js')).deviceQrSvg(link.href); }
+      catch { /* Keep the one-use link available if the QR image cannot be generated. */ }
+      issuedDevicePass = { ...details, link: link.href, expiresAt: result.expiresAt, qr };
+    });
+    setMessage('Device pass created.');
+    document.querySelector('#issued-device-pass')?.replaceWith(devicePassDisplay());
+  } catch (error) {
+    setMessage(error.message, true);
+  } finally {
+    submit.disabled = false;
+  }
+}
+
+function deviceAccessPanel(roles) {
+  const fields = volunteerFieldOptions();
+  return node('section', { className: 'panel panel-pad' },
+    panelHeading('Device sign-in', 'Share the event link for an approval request, or generate a one-use QR pass for a volunteer in front of you.'),
+    readonlySecret('Device request link', eventShareLink()),
+    node('form', { className: 'form-grid device-pass-form', onsubmit: issueDevicePass },
+      selectField('Pass role', 'role', roles.includes('queuer') ? 'queuer' : roles[0], roles.map(role => [role, roleLabels[role]])),
+      selectField('Pass field', 'fieldId', fields[0]?.[0], fields),
+      node('div', { className: 'form-wide actions' },
+        button('Generate QR pass', null, { type: 'submit', variant: 'primary' }))),
+    devicePassDisplay());
+}
+
+const volunteerLabel = entry => entry.email || entry.firstName || 'volunteer device';
+
 function accessPanel() {
   const role = eventRole();
   const roles = inviteRoles();
@@ -1350,6 +1711,8 @@ function accessPanel() {
   const select = selectField('Role', 'role', roles[0], roles.map(value => [value, roleLabels[value]]));
   const [firstName, fieldAssignment] = volunteerAssignmentFields();
   return node('div', { className: 'stack' },
+    deviceRequestsPanel(),
+    deviceAccessPanel(roles),
     node('section', { className: 'panel panel-pad' }, panelHeading('Invite a volunteer', description),
       node('form', { className: 'form-grid volunteer-invite-form', onsubmit: issueInvite },
         firstName, email, select, fieldAssignment,
@@ -1358,12 +1721,12 @@ function accessPanel() {
       issuedInvite ? readonlySecret('Invitation link',
         eventShareLink() + '#invite=' + encodeURIComponent(issuedInvite.token),
         'Send this one-time link privately to ' + issuedInvite.email + '. Expires ' + timeLabel(issuedInvite.expiresAt) + '.') : null),
-    panel('Active volunteers', null, null, table(['First name', 'Email', 'Role', 'Field', 'Actions'], users.map(entry => [
-      entry.firstName || '—', entry.email, roleLabels[entry.role], entry.fieldId ? formatMatchField(entry.fieldId) : 'All fields',
+    panel('Active volunteers', null, null, table(['First name', 'Sign-in', 'Role', 'Field', 'Actions'], users.map(entry => [
+      entry.firstName || '—', entry.email || 'Device', roleLabels[entry.role], entry.fieldId ? formatMatchField(entry.fieldId) : 'All fields',
       node('div', { className: 'actions' },
-        button('Edit', () => editVolunteer(entry), { size: 'small', 'aria-label': 'Edit access for ' + entry.email }),
+        button('Edit', () => editVolunteer(entry), { size: 'small', 'aria-label': 'Edit access for ' + volunteerLabel(entry) }),
         button('Revoke access', event => revokeAccess(event, 'volunteers', entry),
-          { size: 'small', variant: 'danger', 'aria-label': 'Revoke access for ' + entry.email }))
+          { size: 'small', variant: 'danger', 'aria-label': 'Revoke access for ' + volunteerLabel(entry) }))
     ]), access ? 'No active volunteers you can manage.' : 'Loading volunteer access…')),
     panel('Pending invitations', null, access ? null : button('Refresh', loadAccess, { size: 'small' }),
       table(['First name', 'Email', 'Role', 'Field', 'Expires', 'Actions'], invites.map(entry => [
@@ -1377,7 +1740,7 @@ async function loadAccess() {
   if (!canManageAccess()) return;
   const epoch = requestEpoch;
   try {
-    const result = await eventApi('/invites');
+    const [result] = await Promise.all([eventApi('/invites'), loadDeviceRequests(true)]);
     if (epoch !== requestEpoch) return;
     access = result;
     if (page === 'volunteers') render();
@@ -1416,11 +1779,11 @@ async function revokeAccess(event, kind, entry) {
   const prompt = kind === 'invites' ? 'Cancel the invitation for' : 'Revoke Spark Cloud access for';
   const control = event.currentTarget;
   const eventId = selectedEventId;
-  if (!await confirmAction(title, prompt + ' ' + entry.email + '?') || eventId !== selectedEventId) return;
+  if (!await confirmAction(title, prompt + ' ' + volunteerLabel(entry) + '?') || eventId !== selectedEventId) return;
   control.disabled = true;
   try {
     await write(() => eventApi('/' + kind + '/' + encodeURIComponent(entry.id), { method: 'DELETE' }));
-    if (issuedInvite?.email.toLowerCase() === entry.email.toLowerCase()) issuedInvite = null;
+    if (entry.email && issuedInvite?.email.toLowerCase() === entry.email.toLowerCase()) issuedInvite = null;
     setMessage(kind === 'invites' ? 'Invitation canceled.' : 'Volunteer access revoked.');
     await loadAccess();
   } catch (error) {
@@ -1431,7 +1794,7 @@ async function revokeAccess(event, kind, entry) {
 }
 
 async function refreshEventList() {
-  if (!user || inviteToken || mutating || selectionPending || document.visibilityState === 'hidden') return;
+  if (!user || inviteToken || devicePassToken || mutating || selectionPending || document.visibilityState === 'hidden') return;
   const epoch = requestEpoch;
   try {
     const result = await api('/events');
@@ -1458,15 +1821,31 @@ async function refreshEventList() {
 }
 
 async function initialize() {
-  try { await openSession((await api('/session')).user); }
-  catch (error) { showFailure(error, initialize); }
+  try {
+    const { user: account } = await api('/session');
+    if (!account && !inviteToken && !devicePassToken) {
+      try {
+        deviceRequest = (await api('/device-requests')).request;
+        if (deviceRequest) showDeviceForm = true;
+      } catch { /* Email sign-in remains available if request status is unavailable. */ }
+    }
+    await openSession(account);
+    if (!account && deviceRequest?.status === 'approved') void refreshDeviceRequest();
+  } catch (error) { showFailure(error, initialize); }
 }
 void initialize();
 setInterval(refreshEvent, 8000);
 setInterval(refreshEventList, 30000);
 setInterval(updateQueueClocks, 1000);
+setInterval(refreshDeviceRequest, 4000);
+setInterval(() => void loadDeviceRequests(true), 5000);
+setInterval(expireDevicePass, 1000);
 document.addEventListener('visibilitychange', refreshEvent);
 window.addEventListener('popstate', () => {
   linkedEvent = eventFromLocation();
-  if (user && !inviteToken) void selectEvent(linkedEvent || events[0]?.eventId || null, 'replace');
+  if (user && !inviteToken && !devicePassToken) void selectEvent(linkedEvent || events[0]?.eventId || null, 'replace');
+  else if (!user && !inviteToken && !devicePassToken && !loginBusy) {
+    showDeviceForm = Boolean(linkedEvent || deviceRequest);
+    showLogin();
+  }
 });

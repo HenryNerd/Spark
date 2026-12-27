@@ -240,3 +240,14 @@ dialog h2 { margin-bottom: 15px; }
 }
 .extra-actions { margin-top: 12px; }
 input[type="color"] { padding: 4px; }
+
+.device-status { background: var(--wash); border: 1px solid var(--line); border-radius: 8px; padding: 11px 13px; display: grid; gap: 3px; }
+.device-status span, .device-status small { color: var(--muted); }
+.device-status-code { display: flex; align-items: center; justify-content: space-between; gap: 12px; border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+.device-status-code b { font-size: 1.27rem; letter-spacing: .12em; }
+.device-pass-form { margin-top: 14px; }
+.device-pass { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 15px; }
+.device-pass > div:last-child { flex: 1 1 240px; min-width: 0; }
+.device-qr { width: min(100%, 240px); margin-inline: auto; }
+.device-qr:empty { display: none; }
+.device-qr svg { width: 100%; height: auto; display: block; background: #fff; border: 1px solid var(--line); border-radius: 6px; }

@@ -95,6 +95,11 @@ try {
     for (const file of ['cloud/server.mjs', 'cloud/public/index.html', 'cloud/public/app.js', 'cloud/public/styles.css', 'src/cloud-state.mjs']) {
       assert.ok(existsSync(join(installed, file)), `Installed Spark package includes ${file}`);
     }
+    if (!providedArchive) {
+      for (const file of ['cloud/public/device-qr.js', 'cloud/public/uqr.js']) {
+        assert.ok(existsSync(join(installed, file)), `Installed Spark package includes ${file}`);
+      }
+    }
     const cloud = await import(pathToFileURL(join(installed, 'cloud/server.mjs')));
     assert.equal(typeof cloud.createCloudServer, 'function');
   }
