@@ -13,6 +13,9 @@ import { hasTbdTeam, matchSideIsWildcard, tbdTeam } from '../src/schedule-state.
 const derivePassword = promisify(scrypt);
 const sessionAge = 24 * 60 * 60 * 1000;
 const inviteAge = 7 * sessionAge;
+const deviceRequestAge = 30 * 60 * 1000;
+const devicePassAge = 5 * 60 * 1000;
+const pendingDeviceLimit = 200;
 const setupAge = 30 * 60 * 1000;
 const loginWindow = 5 * 60 * 1000;
 const csvLimit = 512 * 1024;
@@ -20,6 +23,8 @@ const publicRoot = fileURLToPath(new URL('public/', import.meta.url));
 const credentialPattern = /^[A-Za-z0-9_-]{43}$/;
 const validCredential = value => typeof value === 'string' && credentialPattern.test(value);
 const cookieName = 'spark_cloud_session';
+const deviceCookieName = 'spark_cloud_device_request';
+const deviceRequestPath = '/api/device-requests';
 const roles = ['scorekeeper', 'queueLead', 'queuer', 'volunteer'];
 const inviters = ['organizer', 'scorekeeper', 'queueLead'];
 const canInvite = (role, target) => role === 'organizer' ||
@@ -36,10 +41,20 @@ const fieldStatuses = ['empty', 'loaded', 'current', 'next', 'ready', 'countdown
 const lineupKeys = ['teamA', 'teamB', 'fieldId', 'type'];
 const digest = value => createHash('sha256').update(value).digest('hex');
 const token = () => randomBytes(32).toString('base64url');
-const cookieValue = req => req.headers.cookie?.split(';').map(part => part.trim())
-  .find(part => part.startsWith(`${cookieName}=`))?.slice(cookieName.length + 1);
+const cookieValue = (req, name = cookieName) => req.headers.cookie?.split(';').map(part => part.trim())
+  .find(part => part.startsWith(`${name}=`))?.slice(name.length + 1);
 const bearerValue = req => req.headers.authorization?.match(/^Bearer ([A-Za-z0-9_-]{43})$/)?.[1];
-const actor = user => user ? { id: user.id, email: user.email, role: user.role } : null;
+const actor = user => user ? { id: user.id, email: user.device_account ? null : user.email, role: user.role,
+  ...(user.device_account ? { device: true } : {}) } : null;
+const deviceRequestView = row => row ? {
+  id: row.id, eventId: row.event_id, firstName: row.first_name, role: row.role,
+  status: row.status, code: row.code, expiresAt: row.expires_at,
+} : null;
+const deviceFirstName = value => {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (!name || name.length > 80 || /[\x00-\x1f\x7f]/.test(name)) refuse(400, 'Enter your first name, up to 80 characters.');
+  return name;
+};
 const validPassword = value => typeof value === 'string' && value.length >= 12 && value.length <= 256;
 const normalizeEmail = value => typeof value === 'string' && value.length <= 254 &&
   /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim()) ? value.trim().toLowerCase() : null;
@@ -179,12 +194,35 @@ function createTables(db) {
         db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
       }
     };
+    addColumn('cloud_users', 'device_account', 'INTEGER NOT NULL DEFAULT 0 CHECK (device_account IN (0,1))');
     addColumn('cloud_event', 'live_fields_json', "TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(live_fields_json))");
     for (const table of ['cloud_memberships', 'cloud_invites']) {
       addColumn(table, 'first_name', "TEXT NOT NULL DEFAULT ''");
       addColumn(table, 'field_id', 'TEXT');
     }
     db.exec(`
+      CREATE TABLE IF NOT EXISTS cloud_device_requests (
+        id TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL REFERENCES cloud_event(id),
+        token_hash TEXT NOT NULL UNIQUE,
+        first_name TEXT NOT NULL,
+        role TEXT NOT NULL CHECK (role IN ('scorekeeper','queueLead','queuer','volunteer')),
+        code TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('pending','approved','denied')),
+        approved_by TEXT REFERENCES cloud_users(id),
+        field_id TEXT,
+        expires_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS cloud_device_requests_event ON cloud_device_requests(event_id,status,expires_at);
+      CREATE TABLE IF NOT EXISTS cloud_device_passes (
+        token_hash TEXT PRIMARY KEY,
+        event_id TEXT NOT NULL REFERENCES cloud_event(id),
+        role TEXT NOT NULL CHECK (role IN ('scorekeeper','queueLead','queuer','volunteer')),
+        issued_by TEXT NOT NULL REFERENCES cloud_users(id),
+        field_id TEXT,
+        expires_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE INDEX IF NOT EXISTS cloud_device_passes_event ON cloud_device_passes(event_id,expires_at);
       CREATE TABLE IF NOT EXISTS cloud_queue_stages (
         event_id TEXT NOT NULL REFERENCES cloud_event(id),
         match_id TEXT NOT NULL,
@@ -279,8 +317,17 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     if (allowed && role !== 'organizer' && !allowed.includes(role)) refuse(403, 'Your volunteer role does not have access.');
     return { current, user: { ...account, ...membership, role }, eventId };
   }
-  const sessionCookie = (value, maxAge) =>
-    `${cookieName}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secureCookie}`;
+  const privateCookie = (name, value, path, maxAge) =>
+    `${name}=${value}; Path=${path}; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secureCookie}`;
+  const sessionCookie = (value, maxAge) => privateCookie(cookieName, value, '/', maxAge);
+  const requestCookie = (value, maxAge) => privateCookie(deviceCookieName, value, '/api', maxAge);
+  const deviceGrantor = db.prepare('SELECT id,role FROM cloud_users WHERE id=? AND disabled_at IS NULL');
+  const findDeviceRequest = db.prepare('SELECT * FROM cloud_device_requests WHERE token_hash=? AND expires_at>?');
+  const deleteDeviceRequest = db.prepare('DELETE FROM cloud_device_requests WHERE id=?');
+  const deviceRequest = req => {
+    const value = cookieValue(req, deviceCookieName);
+    return validCredential(value) ? findDeviceRequest.get(digest(value), Date.now()) ?? null : null;
+  };
   const createSession = user => {
     const value = token();
     db.prepare('DELETE FROM cloud_sessions WHERE expires_at <= ?').run(Date.now());
@@ -533,19 +580,173 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     return reply(res, result);
   }
 
+  function ensureBrowserSignedOut(req) {
+    if (getUser(req)) refuse(409, 'Sign out before signing this device in as someone else.');
+  }
+  function grantDeviceSession(current, issuerId, role, fieldId, firstName) {
+    const issuer = deviceGrantor.get(issuerId);
+    const membership = issuer && issuer.role !== 'organizer' ? memberRole.get(current.id, issuerId) : null;
+    const issuerRole = issuer?.role === 'organizer' ? 'organizer' : membership?.role;
+    if (!roles.includes(role) || !canInvite(issuerRole, role) || membership?.fieldId != null && membership.fieldId !== fieldId ||
+        fieldId != null && !activePlan(current).fields.some(field => field.id === fieldId)) {
+      refuse(409, 'This device sign-in is no longer available. Ask a lead for access again.');
+    }
+    const id = randomUUID();
+    db.prepare(`INSERT INTO cloud_users (id,email,role,salt,password_hash,device_account) VALUES (?,?,'volunteer','','',1)`)
+      .run(id, 'device:' + id);
+    db.prepare(`INSERT INTO cloud_memberships (event_id,user_id,role,invited_by,first_name,field_id) VALUES (?,?,?,?,?,?)`)
+      .run(current.id, id, role, issuerId, firstName, fieldId);
+    const user = { id, role: 'volunteer', device_account: 1 };
+    return { user: identity(user), eventId: current.id, cookie: createSession(user) };
+  }
+
+  async function startDeviceRequest(req, res) {
+    ensureBrowserSignedOut(req);
+    throttle(req, 'device-request', 120);
+    const { eventId, firstName: rawName, role } = await body(req, 4096);
+    ensureBrowserSignedOut(req);
+    const firstName = deviceFirstName(rawName);
+    if (!roles.includes(role)) refuse(400, 'Choose a volunteer role.');
+    if (typeof eventId !== 'string' || !eventById.get(eventId)) refuse(404, 'Open the event link to request access.');
+    const { row, credential, keep } = transaction(db, () => {
+      const previous = deviceRequest(req);
+      if (previous && previous.status !== 'denied') {
+        if (previous.event_id === eventId && previous.first_name === firstName && previous.role === role) {
+          return { row: previous, keep: true };
+        }
+        refuse(409, 'Cancel your current device request before starting another one.');
+      }
+      const now = Date.now();
+      db.prepare('DELETE FROM cloud_device_requests WHERE expires_at<=?').run(now);
+      if (db.prepare("SELECT count(*) AS total FROM cloud_device_requests WHERE event_id=? AND status='pending'")
+        .get(eventId).total >= pendingDeviceLimit) refuse(429, 'This event has too many pending requests. Ask a lead for a QR pass.');
+      const credential = token();
+      const row = {
+        id: randomUUID(), event_id: eventId, first_name: firstName, role,
+        code: randomBytes(3).toString('hex').toUpperCase(), status: 'pending', expires_at: now + deviceRequestAge
+      };
+      if (previous) deleteDeviceRequest.run(previous.id);
+      db.prepare(`INSERT INTO cloud_device_requests (id,event_id,token_hash,first_name,role,code,status,expires_at)
+        VALUES (?,?,?,?,?,?,?,?)`).run(row.id, eventId, digest(credential), firstName, role, row.code, row.status, row.expires_at);
+      return { row, credential };
+    });
+    const headers = keep ? {} : { 'set-cookie': requestCookie(credential, deviceRequestAge / 1000) };
+    return reply(res, { request: deviceRequestView(row) }, keep ? 200 : 201, headers);
+  }
+
+  async function claimDeviceRequest(req, res) {
+    ensureBrowserSignedOut(req);
+    await body(req, 4096);
+    ensureBrowserSignedOut(req);
+    const result = transaction(db, () => {
+      const request = deviceRequest(req);
+      if (!request || request.status !== 'approved') refuse(409, 'Wait for your device request to be approved.');
+      const session = grantDeviceSession(eventById.get(request.event_id), request.approved_by, request.role,
+        request.field_id, request.first_name);
+      deleteDeviceRequest.run(request.id);
+      return session;
+    });
+    const { cookie, ...response } = result;
+    return reply(res, response, 200, { 'set-cookie': [cookie, requestCookie('', 0)] });
+  }
+
+  async function redeemDevicePass(req, res) {
+    ensureBrowserSignedOut(req);
+    throttle(req, 'device-redeem', 120);
+    const { token: credential, firstName: rawName } = await body(req, 4096);
+    ensureBrowserSignedOut(req);
+    const firstName = deviceFirstName(rawName);
+    const result = transaction(db, () => {
+      const pass = validCredential(credential) && db.prepare('SELECT * FROM cloud_device_passes WHERE token_hash=? AND expires_at>?')
+        .get(digest(credential), Date.now());
+      if (!pass) refuse(404, 'This QR pass has expired or been used. Ask a lead for a new one.');
+      const result = grantDeviceSession(eventById.get(pass.event_id), pass.issued_by, pass.role, pass.field_id, firstName);
+      db.prepare('DELETE FROM cloud_device_passes WHERE token_hash=?').run(pass.token_hash);
+      const previous = deviceRequest(req);
+      if (previous) deleteDeviceRequest.run(previous.id);
+      return result;
+    });
+    const { cookie, ...response } = result;
+    return reply(res, response, 200, { 'set-cookie': [cookie, requestCookie('', 0)] });
+  }
+
+  async function manageDeviceAccess(req, res, requestedId, route) {
+    const { method } = req;
+    const match = route.match(/^\/device-requests\/([\da-f-]{36})$/);
+    if (!requestedId) refuse(404, 'Choose an event for device sign-in.');
+    if (route === '/device-requests' && method === 'GET') {
+      const { eventId, user } = requireEvent(req, requestedId, inviters);
+      const pending = db.prepare(`SELECT * FROM cloud_device_requests WHERE event_id=? AND status='pending' AND expires_at>?
+        ORDER BY expires_at,id`).all(eventId, Date.now());
+      return reply(res, { requests: pending.filter(row => canInvite(user.role, row.role)).map(deviceRequestView) });
+    }
+    if (match && method === 'PUT') {
+      requireEvent(req, requestedId, inviters);
+      const input = await body(req, 4096);
+      const { request } = transaction(db, () => {
+        const { current, user, eventId } = requireEvent(req, requestedId, inviters);
+        const row = db.prepare(`SELECT * FROM cloud_device_requests WHERE event_id=? AND id=? AND status='pending' AND expires_at>?`)
+          .get(eventId, match[1], Date.now());
+        if (!row || !canInvite(user.role, row.role)) refuse(404, 'This device request is unavailable.');
+        if (!['approve', 'deny'].includes(input.action)) refuse(400, 'Approve or deny this device request.');
+        const approved = input.action === 'approve';
+        const { fieldId } = approved ? volunteerAssignment(current, user, input) : { fieldId: null };
+        const status = approved ? 'approved' : 'denied';
+        db.prepare('UPDATE cloud_device_requests SET status=?,approved_by=?,field_id=? WHERE id=?')
+          .run(status, approved ? user.id : null, fieldId, row.id);
+        return { request: deviceRequestView({ ...row, status }) };
+      });
+      return reply(res, { request });
+    }
+    if (route === '/device-pass' && method === 'POST') {
+      requireEvent(req, requestedId, inviters);
+      const input = await body(req, 4096);
+      const result = transaction(db, () => {
+        const { current, user, eventId } = requireEvent(req, requestedId, inviters);
+        const { role } = input;
+        if (!roles.includes(role)) refuse(400, 'Choose a volunteer role.');
+        if (!canInvite(user.role, role)) refuse(403, 'Your volunteer role cannot grant this access.');
+        const { fieldId } = volunteerAssignment(current, user, input);
+        const now = Date.now();
+        db.prepare('DELETE FROM cloud_device_passes WHERE expires_at<=?').run(now);
+        if (db.prepare('SELECT count(*) AS total FROM cloud_device_passes WHERE event_id=?').get(eventId).total >= pendingDeviceLimit) {
+          refuse(429, 'This event has too many active QR passes. Try again in a few minutes.');
+        }
+        const credential = token();
+        const expiresAt = now + devicePassAge;
+        db.prepare('INSERT INTO cloud_device_passes VALUES (?,?,?,?,?,?)')
+          .run(digest(credential), eventId, role, user.id, fieldId, expiresAt);
+        return { token: credential, expiresAt, eventId };
+      });
+      return reply(res, result, 201);
+    }
+    refuse(405, 'Choose a valid action for device sign-in.');
+  }
+
   async function handleApi(req, res, path) {
     const method = req.method;
     if (path.startsWith('/api/bridge/')) return handleBridge(req, res, path.slice('/api/bridge'.length));
     if (!['GET', 'HEAD'].includes(method)) browserMutation(req);
     if (path === '/api/health' && method === 'GET') return reply(res, { ok: true });
     if (path === '/api/session' && method === 'GET') return reply(res, { user: identity(getUser(req)) });
+    if (path === deviceRequestPath) {
+      if (method === 'GET') return reply(res, { request: deviceRequestView(deviceRequest(req)) });
+      if (method === 'POST') return startDeviceRequest(req, res);
+      if (method === 'DELETE') {
+        const request = deviceRequest(req);
+        if (request) deleteDeviceRequest.run(request.id);
+        return reply(res, { request: null }, 200, { 'set-cookie': requestCookie('', 0) });
+      }
+    }
+    if (path === deviceRequestPath + '/claim' && method === 'POST') return claimDeviceRequest(req, res);
+    if (path === '/api/device-pass/redeem' && method === 'POST') return redeemDevicePass(req, res);
     if (path === '/api/login' && method === 'POST') {
       throttle(req, 'login', 600);
       const input = await body(req);
       const email = normalizeEmail(input.email);
       if (email) throttle(req, `login:${digest(email)}`, 15);
       if (!email || !validPassword(input.password)) refuse(401, 'The email or password is incorrect.');
-      const user = db.prepare('SELECT * FROM cloud_users WHERE email=? AND disabled_at IS NULL').get(email);
+      const user = db.prepare('SELECT * FROM cloud_users WHERE email=? AND device_account=0 AND disabled_at IS NULL').get(email);
       const work = await usePasswordCheck(() => derivePassword(input.password, user?.salt || '00000000000000000000000000000000', 32));
       if (!user || !timingSafeEqual(work, Buffer.from(user.password_hash, 'hex')) ||
           !db.prepare('SELECT id FROM cloud_users WHERE id=? AND disabled_at IS NULL').get(user.id)) {
@@ -636,6 +837,9 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     if (path.startsWith('/api/events/') && !scoped) refuse(404, 'Spark Cloud route not found.');
     const requestedId = scoped?.[1];
     const route = scoped ? scoped[2] : path.slice('/api'.length);
+    if (scoped && (route === '/device-pass' || route === '/device-requests' || route.startsWith('/device-requests/'))) {
+      return manageDeviceAccess(req, res, requestedId, route);
+    }
     if (route === '/event' && method === 'GET') {
       const { current, user } = requireEvent(req, requestedId);
       return reply(res, view(current, user));
@@ -704,7 +908,7 @@ export async function createCloudServer({ dbPath, organizerEmail, organizerPassw
     if (route === '/invites' && ['GET', 'POST'].includes(method)) {
       const { eventId, user } = requireEvent(req, requestedId, inviters);
       if (method === 'GET') {
-        const users = db.prepare(`SELECT u.id,u.email,m.role,m.invited_by,m.first_name AS firstName,m.field_id AS fieldId FROM cloud_memberships m
+        const users = db.prepare(`SELECT u.id,u.email,u.device_account,m.role,m.invited_by,m.first_name AS firstName,m.field_id AS fieldId FROM cloud_memberships m
           JOIN cloud_users u ON u.id = m.user_id WHERE m.event_id=? AND u.disabled_at IS NULL ORDER BY u.email`)
           .all(eventId).filter(row => canManage(user, row)).map(row => ({ ...actor(row), firstName: row.firstName, fieldId: row.fieldId }));
         const invites = db.prepare(`SELECT id,email,role,invited_by,expires_at AS expiresAt,first_name AS firstName,field_id AS fieldId
